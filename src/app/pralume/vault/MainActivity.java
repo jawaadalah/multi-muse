@@ -1,0 +1,3769 @@
+package app.pralume.vault;
+
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.AlertDialog;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.ComponentCallbacks2;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageInfo;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.database.Cursor;
+import android.graphics.drawable.Icon;
+import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkRequest;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Build;
+import android.os.Environment;
+import android.os.PowerManager;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.webkit.MimeTypeMap;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.ValueCallback;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.io.FileInputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import app.pralume.vault.data.Profile;
+import app.pralume.vault.data.ProfileRepository;
+import app.pralume.vault.data.SettingsStore;
+import app.pralume.vault.security.AppLock;
+import app.pralume.vault.security.DeviceInfo;
+import app.pralume.vault.ui.DownloadsView;
+import app.pralume.vault.ui.HistoryView;
+import app.pralume.vault.ui.Lang;
+import app.pralume.vault.ui.ProfileListView;
+import app.pralume.vault.ui.SecurityView;
+import app.pralume.vault.ui.Theme;
+import app.pralume.vault.web.BrowserEngine;
+import app.pralume.vault.web.DownloadHelper;
+import app.pralume.vault.web.NavigationPolicy;
+
+/**
+ * Layar utama + panel sesi samping (drawer).
+ * Koordinator multi-agent: modul data/security, web, ui dirakit di sini.
+ */
+public class MainActivity extends Activity {
+
+    private static final int REQ_FILE_CHOOSER = 4712;
+    private static final int REQ_NOTIFICATIONS = 4713;
+    private static final int REQ_AVATAR = 4714;
+    private static final int REQ_STORAGE = 4715;
+    private static final String EXTRA_PROFILE_ID = "profile_id";
+    private static final String EXTRA_OPEN_DOWNLOADS = "open_downloads";
+    private static final String DOWNLOAD_CHANNEL = "downloads";
+
+    private ProfileRepository repo;
+    private SettingsStore settings;
+
+    private FrameLayout root;
+    private FrameLayout content;
+    private View scrim;
+    private LinearLayout drawer;
+    private boolean drawerOpen = false;
+
+    /**
+     * Cache sesi keep-alive: WebView profil yang pernah dibuka tidak
+     * dihancurkan saat ganti profil, hanya dijeda. Ini sekaligus
+     * menghilangkan jalur force-close destroy/create WebView berulang
+     * dan membuat ganti profil instan tanpa memuat ulang muse.ai.
+     * Strategi 10 profil irit baterai, tiga tingkat:
+     *  - AKTIF: 1 sesi berjalan penuh.
+     *  - HANGAT: beberapa sesi (adaptif RAM, 2-5) tetap hidup tapi
+     *    dijeda + renderer di-waive; pindah instan, CPU ~nol.
+     *  - DINGIN: profil selebihnya (state disimpan maks 10) WebView-nya
+     *    dihancurkan; dibuka lagi dipulihkan dari state + cache HTTP,
+     *    sesi login tetap dari profil WebView. Tidak memakai RAM/CPU.
+     * Prewarm latar berurutan dan sadar baterai: hemat daya / baterai
+     * rendah tanpa cas hanya memanaskan sedikit, normal/cas lebih banyak.
+     */
+    private static final int MAX_COLD_STATES = 12;
+    /** Prewarm diam dulu sesudah user ganti profil manual. */
+    private static final long PREWARM_QUIET_AFTER_MANUAL_MS = 15000;
+
+    private static final class Session {
+        Profile profile;
+        BrowserEngine engine;
+        View screen;
+        View toolbar;
+        View warn;
+        ProgressBar progress;
+        TextView title;
+        View findBar;
+        EditText findInput;
+        TextView findCount;
+        View errorOverlay;
+        TextView errorText;
+        String lastErrorUrl;
+        boolean started;
+    }
+
+    private static final class ActiveDownload {
+        String key;
+        String profileId;
+        String profileLabel;
+        String fileName;
+        String suggestedName;
+        long downloaded;
+        long total = -1;
+        long startedAt;
+        long lastBytes;
+        long lastAt;
+        long speedBps;
+        boolean cancelled;
+        Runnable cancelAction;
+        File partialFile;
+    }
+
+    private final LinkedHashMap<String, Session> sessions =
+            new LinkedHashMap<>(16, 0.75f, true);
+    private final LinkedHashMap<String, Bundle> coldStates =
+            new LinkedHashMap<>(16, 0.75f, true);
+    private final LinkedHashMap<String, String> coldUrls =
+            new LinkedHashMap<>(16, 0.75f, true);
+    private Session currentSession;
+    private boolean browserVisible = false;
+    private boolean switchingProfile = false;
+    private final Handler prewarmHandler = new Handler(Looper.getMainLooper());
+    private Runnable prewarmRunnable;
+    private long lastManualSwitchAt = 0;
+
+    private int drawerWidth;
+    private boolean lockPromptInFlight = false;
+    private boolean crashReportPending = false;
+    private Profile currentProfile;
+
+    private View lockOverlay;
+    private boolean unlocked = false;
+    private boolean wentBackground = false;
+    private boolean suppressNextLock = false;
+    private boolean externalDialogShowing = false;
+    private boolean onProfileList = true;
+
+    private ValueCallback<Uri[]> fileCallback;
+
+    private final LinkedHashMap<String, ActiveDownload> activeDownloads =
+            new LinkedHashMap<>();
+    private String downloadsVisibleProfileId;
+    private long lastDownloadsRefreshAt;
+    private String previousProfileId;
+    private String pendingAvatarProfileId;
+    private String pendingProfileId;
+    private String pendingUrl;
+    private boolean pendingOpenDownloads;
+    private boolean autoOpenPending;
+    private ConnectivityManager.NetworkCallback networkCallback;
+
+    private float touchDownX;
+    private boolean edgeSwipeCandidate = false;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        repo = new ProfileRepository(this);
+        settings = new SettingsStore(this);
+        Theme.applyPalette(settings.themeId());
+        applySystemBars();
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Theme.BG);
+
+        content = new FrameLayout(this);
+        root.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        scrim = new View(this);
+        scrim.setBackgroundColor(0x99000000);
+        scrim.setVisibility(View.GONE);
+        scrim.setOnClickListener(v -> closeDrawer());
+        root.addView(scrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        drawer = new LinearLayout(this);
+        drawer.setOrientation(LinearLayout.VERTICAL);
+        drawer.setBackgroundColor(Theme.DRAWER);
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int drawerW = Math.min(Theme.dp(this, 320), (int) (screenW * 0.86f));
+        drawerWidth = drawerW;
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+                drawerW, ViewGroup.LayoutParams.MATCH_PARENT);
+        dlp.gravity = Gravity.START;
+        drawer.setLayoutParams(dlp);
+        drawer.setTranslationX(-drawerW);
+        drawer.setVisibility(View.INVISIBLE);
+        root.addView(drawer);
+
+        setContentView(root);
+        captureIntent(getIntent());
+        autoOpenPending = settings.autoOpenLast();
+        registerNetworkCallback();
+        updateDynamicShortcuts();
+
+        // Anti force-close: kegagalan membangun layar awal / kunci aplikasi
+        // ditampilkan sebagai layar kesalahan yang bisa di-screenshot,
+        // bukan aplikasi mati tanpa penjelasan.
+        try {
+            showProfiles();
+        } catch (Throwable t) {
+            showFallbackError(t);
+        }
+        try {
+            crashReportPending = new File(getFilesDir(), "crash-last.txt").isFile();
+            maybeLock(true);
+            if (unlocked) {
+                showCrashReportIfAny();
+                processPendingIntentOrAutoOpen();
+                schedulePrewarm(1200);
+            }
+        } catch (Throwable t) {
+            unlocked = true;
+            hideLockOverlay();
+            toast("Kunci aplikasi gagal dibuka: " + t.getClass().getSimpleName());
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureIntent(intent);
+        if (unlocked) {
+            processPendingIntentOrAutoOpen();
+        }
+    }
+
+    /** Tangkap shortcut profil / tautan muse.ai dari aplikasi lain. */
+    private void captureIntent(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        try {
+            String profileId = intent.getStringExtra(EXTRA_PROFILE_ID);
+            if (profileId != null && !profileId.trim().isEmpty()) {
+                pendingProfileId = profileId;
+            }
+            if (intent.getBooleanExtra(EXTRA_OPEN_DOWNLOADS, false)) {
+                pendingOpenDownloads = true;
+            }
+            Uri data = intent.getData();
+            if (data != null && "https".equalsIgnoreCase(data.getScheme())
+                    && data.getHost() != null
+                    && (data.getHost().equals("muse.ai")
+                            || data.getHost().endsWith(".muse.ai"))) {
+                pendingUrl = data.toString();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void processPendingIntentOrAutoOpen() {
+        if (!unlocked || lockOverlay != null) {
+            return;
+        }
+        if (pendingProfileId != null || pendingUrl != null
+                || pendingOpenDownloads) {
+            String profileId = pendingProfileId;
+            String url = pendingUrl;
+            boolean openDownloads = pendingOpenDownloads;
+            pendingProfileId = null;
+            pendingUrl = null;
+            pendingOpenDownloads = false;
+            autoOpenPending = false;
+            Profile target = null;
+            if (profileId != null) {
+                try {
+                    target = repo.get(profileId);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (target == null) {
+                target = lastActiveProfile();
+            }
+            if (target == null) {
+                List<Profile> profiles = safeProfiles();
+                if (!profiles.isEmpty()) {
+                    target = profiles.get(0);
+                }
+            }
+            if (target == null) {
+                toast(Lang.t(this, "Pilih profil dulu."));
+                showProfiles();
+                return;
+            }
+            if (openDownloads && url == null) {
+                currentProfile = target;
+                showDownloadsFor(target);
+                return;
+            }
+            openProfile(target);
+            if (url != null && currentSession != null) {
+                currentSession.started = true;
+                currentSession.engine.loadUrlOrHome(url);
+            }
+            return;
+        }
+        if (autoOpenPending) {
+            autoOpenPending = false;
+            if (settings.autoOpenLast() && currentSession == null) {
+                Profile last = lastActiveProfile();
+                if (last != null) {
+                    openProfile(last);
+                }
+            }
+        }
+    }
+
+    private Profile lastActiveProfile() {
+        String activeId = settings.activeProfileId();
+        if (activeId == null) {
+            return null;
+        }
+        try {
+            return repo.get(activeId);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Shortcut tekan-lama ikon aplikasi: maks 4 profil (disematkan dulu). */
+    private void updateDynamicShortcuts() {
+        if (Build.VERSION.SDK_INT < 25) {
+            return;
+        }
+        try {
+            ShortcutManager manager = getSystemService(ShortcutManager.class);
+            if (manager == null) {
+                return;
+            }
+            List<Profile> profiles = sortedProfiles(safeProfiles());
+            List<ShortcutInfo> shortcuts = new ArrayList<>();
+            for (Profile profile : profiles) {
+                if (shortcuts.size() >= 4) {
+                    break;
+                }
+                Intent intent = new Intent(this, MainActivity.class);
+                intent.setAction(Intent.ACTION_VIEW);
+                intent.putExtra(EXTRA_PROFILE_ID, profile.id);
+                android.graphics.Bitmap photo = loadAvatarBitmap(profile);
+                shortcuts.add(new ShortcutInfo.Builder(this, "profile_" + profile.id)
+                        .setShortLabel(profile.label)
+                        .setLongLabel(profile.label + " · " + profile.code())
+                        .setIcon(photo != null
+                                ? Icon.createWithBitmap(photo)
+                                : Icon.createWithResource(this, R.mipmap.ic_launcher))
+                        .setIntent(intent)
+                        .build());
+            }
+            manager.setDynamicShortcuts(shortcuts);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Profil disematkan di atas, lalu terakhir dipakai, lalu urutan buat. */
+    private List<Profile> sortedProfiles(List<Profile> profiles) {
+        List<Profile> sorted = new ArrayList<>();
+        if (profiles != null) {
+            sorted.addAll(profiles);
+        }
+        Collections.sort(sorted, Comparator
+                .comparing((Profile profile) -> !settings.profilePinned(profile.id))
+                .thenComparing(Comparator.comparingLong(
+                        (Profile profile) -> settings.profileLastOpenedAt(profile.id))
+                        .reversed())
+                .thenComparingLong(profile -> profile.createdAt));
+        return sorted;
+    }
+
+    /** Warna avatar unik menurut urutan buat profil (stabil, maks 10 unik). */
+    private int profileAvatarColor(Profile profile, List<Profile> all) {
+        List<Profile> byCreated = new ArrayList<>(all);
+        Collections.sort(byCreated, Comparator.comparingLong(p -> p.createdAt));
+        for (int i = 0; i < byCreated.size(); i++) {
+            if (byCreated.get(i).id.equals(profile.id)) {
+                return Theme.avatarColorForIndex(i);
+            }
+        }
+        return Theme.avatarColor(profile.id);
+    }
+
+    /** Menu cepat tekan lama profil: buka/semat/edit/unduhan/riwayat/hapus. */
+    private void showProfileMenu(Profile profile) {
+        if (profile == null) {
+            return;
+        }
+        boolean pinned = settings.profilePinned(profile.id);
+        String[] items = {
+                Lang.t(this, "Buka"),
+                Lang.t(this, pinned ? "Lepas sematan" : "Sematkan"),
+                Lang.t(this, "Edit"),
+                Lang.t(this, "Unduhan"),
+                Lang.t(this, "Foto profil"),
+                Lang.t(this, "Hapus")};
+        showDialog(new AlertDialog.Builder(this)
+                .setTitle(profile.label + " · " + sessionStatusLabel(profile))
+                .setItems(items, (dialog, which) -> {
+                    switch (which) {
+                        case 0:
+                            closeDrawer();
+                            openProfile(profile);
+                            break;
+                        case 1:
+                            settings.setProfilePinned(profile.id, !pinned);
+                            updateDynamicShortcuts();
+                            if (drawerOpen) {
+                                rebuildDrawer();
+                            } else if (onProfileList) {
+                                showProfiles();
+                            }
+                            break;
+                        case 2:
+                            closeDrawer();
+                            promptEditProfile(profile);
+                            break;
+                        case 3:
+                            closeDrawer();
+                            showDownloadsFor(profile);
+                            break;
+                        case 4:
+                            showAvatarMenu(profile);
+                            break;
+                        case 5:
+                            closeDrawer();
+                            confirmDeleteProfile(profile);
+                            break;
+                        default:
+                            break;
+                    }
+                }));
+    }
+
+    /**
+     * Foto profil dipilih manual dari galeri per profil. Otomatis dari
+     * akun Muse tidak dipakai: tidak ada API resmi foto akun, dan
+     * aplikasi sengaja tidak membaca cookie/isi halaman WebView;
+     * mengorek DOM halaman login rapuh dan bisa salah ambil gambar.
+     */
+    private void showAvatarMenu(Profile profile) {
+        boolean hasPhoto = false;
+        try {
+            hasPhoto = ProfileRepository.avatarFile(this, profile.id).isFile();
+        } catch (Throwable ignored) {
+        }
+        String[] items = hasPhoto
+                ? new String[]{Lang.t(this, "Pilih foto dari galeri"),
+                        Lang.t(this, "Hapus foto")}
+                : new String[]{Lang.t(this, "Pilih foto dari galeri")};
+        showDialog(new AlertDialog.Builder(this)
+                .setTitle(Lang.t(this, "Foto profil") + " · " + profile.label)
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) {
+                        pickAvatar(profile);
+                    } else {
+                        deleteAvatar(profile);
+                    }
+                }));
+    }
+
+    private void pickAvatar(Profile profile) {
+        pendingAvatarProfileId = profile.id;
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.setType("image/*");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            suppressNextLock = true;
+            startActivityForResult(Intent.createChooser(intent,
+                    Lang.t(this, "Pilih foto dari galeri")), REQ_AVATAR);
+        } catch (Throwable t) {
+            suppressNextLock = false;
+            pendingAvatarProfileId = null;
+            toast(Lang.t(this, "Gagal membaca foto itu."));
+        }
+    }
+
+    private void deleteAvatar(Profile profile) {
+        try {
+            File file = ProfileRepository.avatarFile(this, profile.id);
+            if (file.isFile() && file.delete()) {
+                toast(Lang.t(this, "Foto profil dihapus."));
+            }
+        } catch (Throwable ignored) {
+        }
+        refreshAvatarUi();
+    }
+
+    private void refreshAvatarUi() {
+        updateDynamicShortcuts();
+        if (drawerOpen) {
+            rebuildDrawer();
+        } else if (onProfileList) {
+            showProfiles();
+        }
+    }
+
+    /** Muat foto profil tersimpan, atau null bila belum dipilih. */
+    private android.graphics.Bitmap loadAvatarBitmap(Profile profile) {
+        try {
+            File file = ProfileRepository.avatarFile(this, profile.id);
+            if (file.isFile()) {
+                return android.graphics.BitmapFactory.decodeFile(file.getPath());
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * Simpan foto pilihan user: hormati rotasi EXIF, potong persegi
+     * tengah, kecilkan 256x256 JPEG ke folder profil. Berkas asal dari
+     * galeri tidak disalin utuh dan tidak diunggah ke mana pun.
+     */
+    private boolean saveAvatarFromUri(String profileId, Uri uri) {
+        try {
+            int rotation = 0;
+            try (InputStream exifIn = getContentResolver().openInputStream(uri)) {
+                if (exifIn != null) {
+                    android.media.ExifInterface exif =
+                            new android.media.ExifInterface(exifIn);
+                    int orientation = exif.getAttributeInt(
+                            android.media.ExifInterface.TAG_ORIENTATION,
+                            android.media.ExifInterface.ORIENTATION_NORMAL);
+                    if (orientation
+                            == android.media.ExifInterface.ORIENTATION_ROTATE_90) {
+                        rotation = 90;
+                    } else if (orientation
+                            == android.media.ExifInterface.ORIENTATION_ROTATE_180) {
+                        rotation = 180;
+                    } else if (orientation
+                            == android.media.ExifInterface.ORIENTATION_ROTATE_270) {
+                        rotation = 270;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+
+            android.graphics.BitmapFactory.Options bounds =
+                    new android.graphics.BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                android.graphics.BitmapFactory.decodeStream(in, null, bounds);
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return false;
+            }
+            int sample = 1;
+            while (bounds.outWidth / (sample * 2) >= 512
+                    && bounds.outHeight / (sample * 2) >= 512) {
+                sample *= 2;
+            }
+            android.graphics.BitmapFactory.Options options =
+                    new android.graphics.BitmapFactory.Options();
+            options.inSampleSize = sample;
+            android.graphics.Bitmap bitmap;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                bitmap = android.graphics.BitmapFactory.decodeStream(
+                        in, null, options);
+            }
+            if (bitmap == null) {
+                return false;
+            }
+            if (rotation != 0) {
+                android.graphics.Matrix matrix = new android.graphics.Matrix();
+                matrix.postRotate(rotation);
+                bitmap = android.graphics.Bitmap.createBitmap(bitmap, 0, 0,
+                        bitmap.getWidth(), bitmap.getHeight(), matrix, true);
+            }
+            int side = Math.min(bitmap.getWidth(), bitmap.getHeight());
+            int x = (bitmap.getWidth() - side) / 2;
+            int y = (bitmap.getHeight() - side) / 2;
+            android.graphics.Bitmap square = android.graphics.Bitmap
+                    .createBitmap(bitmap, x, y, side, side);
+            android.graphics.Bitmap scaled = android.graphics.Bitmap
+                    .createScaledBitmap(square, 256, 256, true);
+
+            File target = ProfileRepository.avatarFile(this, profileId);
+            File parent = target.getParentFile();
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs();
+            }
+            File temp = new File(parent, "avatar.jpg.tmp");
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                if (!scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG,
+                        88, out)) {
+                    return false;
+                }
+                out.flush();
+            }
+            if (target.exists() && !target.delete()) {
+                return false;
+            }
+            return temp.renameTo(target);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Quick switch: lompat ke profil yang dipakai sebelum profil aktif. */
+    private void switchToPreviousProfile() {
+        if (previousProfileId == null
+                || (currentProfile != null
+                        && previousProfileId.equals(currentProfile.id))) {
+            toast(Lang.t(this, "Belum ada profil sebelumnya."));
+            return;
+        }
+        Profile target = null;
+        try {
+            target = repo.get(previousProfileId);
+        } catch (Throwable ignored) {
+        }
+        if (target == null) {
+            previousProfileId = null;
+            toast(Lang.t(this, "Belum ada profil sebelumnya."));
+            return;
+        }
+        toast(Lang.t(this, "Profil sebelumnya") + ": " + target.label);
+        openProfile(target);
+    }
+
+    /** Muat ulang otomatis halaman gagal saat koneksi kembali. */
+    private void registerNetworkCallback() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager)
+                    getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return;
+            }
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    root.post(() -> {
+                        if (browserVisible && currentSession != null
+                                && currentSession.errorOverlay != null
+                                && currentSession.errorOverlay.getVisibility()
+                                        == View.VISIBLE) {
+                            hideSessionError(currentSession);
+                            if (currentSession.lastErrorUrl != null) {
+                                currentSession.engine.loadUrlOrHome(
+                                        currentSession.lastErrorUrl);
+                            } else {
+                                currentSession.engine.reload();
+                            }
+                        }
+                    });
+                }
+            };
+            cm.registerNetworkCallback(new NetworkRequest.Builder().build(),
+                    networkCallback);
+        } catch (Throwable ignored) {
+            networkCallback = null;
+        }
+    }
+
+    // ---------- kunci aplikasi ----------
+
+    private void maybeLock(boolean firstLaunch) {
+        if (!settings.appLockEnabled()) {
+            unlocked = true;
+            hideLockOverlay();
+            return;
+        }
+        if (!AppLock.canUse(this)) {
+            unlocked = true;
+            hideLockOverlay();
+            if (firstLaunch) {
+                toast("Perangkat belum punya kunci layar, kunci aplikasi dilewati. "
+                        + "Pasang PIN/pola/sidik jari di pengaturan perangkat.");
+            }
+            return;
+        }
+        if (lockPromptInFlight) {
+            return;
+        }
+        unlocked = false;
+        if (currentSession != null) {
+            currentSession.engine.pause();
+        }
+        showLockOverlay();
+        lockPromptInFlight = true;
+        AppLock.prompt(this, new AppLock.Callback() {
+            @Override
+            public void onUnlocked() {
+                lockPromptInFlight = false;
+                unlocked = true;
+                hideLockOverlay();
+                if (browserVisible && currentSession != null) {
+                    currentSession.engine.resume();
+                }
+                if (crashReportPending) {
+                    showCrashReportIfAny();
+                }
+                processPendingIntentOrAutoOpen();
+                schedulePrewarm(1200);
+            }
+
+            @Override
+            public void onFailed(String msg) {
+                lockPromptInFlight = false;
+                toast(msg);
+            }
+        });
+    }
+
+    private void showLockOverlay() {
+        if (lockOverlay != null) {
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(Theme.BG);
+        int pad = Theme.dp(this, 32);
+        box.setPadding(pad, pad, pad, pad);
+
+        android.widget.ImageView logo = Theme.logo(this, 92);
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(
+                Theme.dp(this, 92), Theme.dp(this, 92));
+        logoLp.gravity = Gravity.CENTER_HORIZONTAL;
+        box.addView(logo, logoLp);
+        box.addView(Theme.spacer(this, 18));
+        TextView title = Theme.text(this, "Multi Muse", 28, Theme.TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        box.addView(title);
+        box.addView(Theme.spacer(this, 8));
+        TextView sub = Theme.text(this, Lang.t(this, "Terkunci"), 16, Theme.MUTED, false);
+        sub.setGravity(Gravity.CENTER);
+        box.addView(sub);
+        box.addView(Theme.spacer(this, 24));
+        Button unlock = Theme.button(this, Lang.t(this, "Buka kunci"), true);
+        unlock.setOnClickListener(v -> maybeLock(false));
+        box.addView(unlock, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(this, 56)));
+
+        lockOverlay = box;
+        root.addView(lockOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void hideLockOverlay() {
+        if (lockOverlay != null) {
+            root.removeView(lockOverlay);
+            lockOverlay = null;
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (unlocked && settings.appLockEnabled() && !suppressNextLock) {
+            wentBackground = true;
+        }
+        suppressNextLock = false;
+    }
+
+    @Override
+    protected void onPause() {
+        cancelPrewarm();
+        // Semua sesi dijeda, termasuk yang sedang dipanaskan di latar,
+        // agar tidak ada WebView yang tetap bekerja saat aplikasi pergi.
+        for (Session session : sessions.values()) {
+            if (session != null && session.engine != null) {
+                session.engine.pause();
+            }
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        applySystemBars();
+        if (wentBackground) {
+            wentBackground = false;
+            maybeLock(false);
+        }
+        if (unlocked && browserVisible && currentSession != null) {
+            currentSession.engine.resume();
+        }
+        if (unlocked) {
+            schedulePrewarm(1800);
+        }
+        // Bendera penekan kunci hanya berlaku untuk satu perjalanan keluar
+        // (pemilih berkas/tautan eksternal). Bila onStop tidak sempat
+        // mengonsumsinya, bersihkan di sini agar kunci latar berikutnya
+        // tidak ikut tertekan.
+        suppressNextLock = false;
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applySystemBars();
+        }
+    }
+
+    // ---------- layar profil ----------
+
+    private void showProfiles() {
+        downloadsVisibleProfileId = null;
+        if (currentSession != null) {
+            currentSession.engine.pause();
+        }
+        browserVisible = false;
+        onProfileList = true;
+        boolean multi = BrowserEngine.multiProfileSupported();
+        List<Profile> profiles = sortedProfiles(safeProfiles());
+        Map<String, ProfileListView.Status> statuses = new LinkedHashMap<>();
+        for (Profile profile : profiles) {
+            statuses.put(profile.id, new ProfileListView.Status(
+                    sessionStatusLabel(profile),
+                    settings.profileLastOpenedAt(profile.id),
+                    settings.profilePinned(profile.id)));
+        }
+        View view;
+        try {
+            view = ProfileListView.build(this, profiles,
+                settings.activeProfileId(), multi, statuses,
+                new ProfileListView.Callback() {
+                    @Override
+                    public void onOpen(Profile p) {
+                        openProfile(p);
+                    }
+
+                    @Override
+                    public void onEdit(Profile p) {
+                        promptEditProfile(p);
+                    }
+
+                    @Override
+                    public void onCreate() {
+                        promptCreateProfile();
+                    }
+
+                    @Override
+                    public void onDelete(Profile p) {
+                        confirmDeleteProfile(p);
+                    }
+
+                    @Override
+                    public void onTogglePin(Profile p) {
+                        settings.setProfilePinned(p.id,
+                                !settings.profilePinned(p.id));
+                        updateDynamicShortcuts();
+                        showProfiles();
+                    }
+
+                    @Override
+                    public void onProfileMenu(Profile p) {
+                        showProfileMenu(p);
+                    }
+                });
+        } catch (Throwable t) {
+            showFallbackError(t);
+            return;
+        }
+        setContent(view);
+        if (unlocked) {
+            schedulePrewarm(1500);
+        }
+    }
+
+    /** Label status sesi: ● Aktif / ◐ Hangat / ○ Dingin. */
+    private String sessionStatusLabel(Profile profile) {
+        if (profile == null) {
+            return "○ " + Lang.t(this, "Dingin");
+        }
+        if (currentSession != null && currentProfile != null
+                && profile.id.equals(currentProfile.id)
+                && sessions.containsKey(profile.id)) {
+            return "● " + Lang.t(this, "Aktif");
+        }
+        if (sessions.containsKey(profile.id)) {
+            return "◐ " + Lang.t(this, "Hangat");
+        }
+        return "○ " + Lang.t(this, "Dingin");
+    }
+
+    /** Daftar profil yang tidak pernah melempar (DB rusak -> daftar kosong). */
+    private List<Profile> safeProfiles() {
+        try {
+            List<Profile> list = repo.list();
+            return list == null ? java.util.Collections.emptyList() : list;
+        } catch (Throwable t) {
+            toast("Data profil gagal dibaca: " + t.getClass().getSimpleName());
+            return java.util.Collections.emptyList();
+        }
+    }
+
+    private int safeCount() {
+        try {
+            return repo.count();
+        } catch (Throwable t) {
+            return safeProfiles().size();
+        }
+    }
+
+    /** Tampilkan dialog tanpa force close bila jendela sudah tidak valid. */
+    private boolean showDialog(AlertDialog.Builder builder) {
+        return showDialogForResult(builder) != null;
+    }
+
+    private AlertDialog showDialogForResult(AlertDialog.Builder builder) {
+        try {
+            if (isFinishing() || isDestroyed()) {
+                return null;
+            }
+            AlertDialog dialog = builder.create();
+            dialog.show();
+            return dialog;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Layar kesalahan terakhir: aplikasi tetap hidup, penyebab terbaca. */
+    private void showFallbackError(Throwable t) {
+        try {
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setGravity(Gravity.CENTER);
+            box.setBackgroundColor(Theme.BG);
+            int pad = Theme.dp(this, 28);
+            box.setPadding(pad, pad, pad, pad);
+            box.addView(Theme.text(this, "Multi Muse", 24, Theme.TEXT, true));
+            box.addView(Theme.spacer(this, 10));
+            String msg = t == null ? "" : t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : ": " + t.getMessage());
+            TextView detail = Theme.text(this,
+                    "Layar gagal dibangun, aplikasi tidak ditutup.\n" + msg
+                            + "\n\nScreenshot layar ini dan kirim ke pengembang.",
+                    15, Theme.MUTED, false);
+            box.addView(detail);
+            box.addView(Theme.spacer(this, 20));
+            Button retry = Theme.button(this, "Coba lagi", true);
+            retry.setOnClickListener(v -> {
+                try {
+                    showProfiles();
+                } catch (Throwable t2) {
+                    showFallbackError(t2);
+                }
+            });
+            box.addView(retry, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(this, 56)));
+            onProfileList = true;
+            browserVisible = false;
+            setContent(box);
+        } catch (Throwable ignored) {
+            // Bahkan layar kesalahan gagal: jangan lempar dari sini.
+        }
+    }
+
+    private void promptCreateProfile() {
+        if (!BrowserEngine.multiProfileSupported() && safeCount() >= 1) {
+            toast(Lang.t(this, "MODE SATU PROFIL"));
+            return;
+        }
+        EditText input = Theme.input(this, Lang.t(this, "mis. Akun utama"));
+        input.setSingleLine(true);
+        int pad = Theme.dp(this, 20);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(pad, Theme.dp(this, 8), pad, 0);
+        wrap.addView(input);
+        showDialog(new AlertDialog.Builder(this)
+                .setTitle(Lang.t(this, "Nama profil"))
+                .setView(wrap)
+                .setPositiveButton(Lang.t(this, "Buat"), (d, w) -> {
+                    String label = input.getText().toString().trim();
+                    if (label.isEmpty()) {
+                        label = Lang.t(this, "Profil") + " " + (safeCount() + 1);
+                    }
+                    try {
+                        Profile p = repo.create(label);
+                        settings.setActiveProfileId(p.id);
+                        updateDynamicShortcuts();
+                        openProfile(p);
+                    } catch (Throwable e) {
+                        toast("Profil gagal dibuat: " + e.getMessage());
+                    }
+                })
+                .setNegativeButton(Lang.t(this, "Batal"), null));
+    }
+
+    /** Edit nama profil: sesi/folder/id tidak berubah, hanya label. */
+    private void promptEditProfile(Profile p) {
+        if (p == null || p.id == null) {
+            return;
+        }
+        EditText input = Theme.input(this, Lang.t(this, "Nama profil"));
+        input.setSingleLine(true);
+        input.setText(p.label == null ? "" : p.label);
+        input.setSelection(input.getText().length());
+        int pad = Theme.dp(this, 20);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(pad, Theme.dp(this, 8), pad, 0);
+        wrap.addView(input);
+        AlertDialog dialog = showDialogForResult(new AlertDialog.Builder(this)
+                .setTitle(Lang.t(this, "Edit") + " · " + p.code())
+                .setView(wrap)
+                .setPositiveButton(Lang.t(this, "Simpan"), null)
+                .setNegativeButton(Lang.t(this, "Batal"), null));
+        if (dialog != null) {
+            // Override klik Simpan agar nama kosong tidak menutup dialog;
+            // user bisa langsung memperbaiki teksnya.
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String label = input.getText().toString().trim();
+                if (label.isEmpty()) {
+                    toast(Lang.t(this, "Nama profil tidak boleh kosong."));
+                    input.requestFocus();
+                    return;
+                }
+                try {
+                    if (repo.rename(p.id, label)) {
+                        p.label = label;
+                        if (currentProfile != null
+                                && p.id.equals(currentProfile.id)) {
+                            currentProfile.label = label;
+                        }
+                        Session cached = sessions.get(p.id);
+                        if (cached != null) {
+                            cached.profile.label = label;
+                            if (cached.title != null) {
+                                cached.title.setText(label + "  ·  " + p.code());
+                            }
+                        }
+                        toast(Lang.t(this, "Profil diperbarui."));
+                        dialog.dismiss();
+                        updateDynamicShortcuts();
+                        showProfiles();
+                    } else {
+                        toast("Profil tidak ditemukan.");
+                    }
+                } catch (Throwable t) {
+                    toast("Profil gagal diubah: "
+                            + t.getClass().getSimpleName());
+                }
+            });
+        }
+    }
+
+    private void confirmDeleteProfile(Profile p) {
+        if (p == null || p.id == null) {
+            return;
+        }
+        showDialog(new AlertDialog.Builder(this)
+                .setTitle(Lang.t(this, "Hapus profil ini?"))
+                .setMessage(p.label + " (" + p.code() + ")\n"
+                        + Lang.t(this,
+                        "Sesi dan unduhan profil ini akan dihapus dari perangkat."))
+                .setPositiveButton(Lang.t(this, "Hapus"), (d, w) -> {
+                    try {
+                        coldStates.remove(p.id);
+                        coldUrls.remove(p.id);
+                        settings.clearProfilePrefs(p.id);
+                        Session removed = sessions.remove(p.id);
+                        if (removed != null) {
+                            if (removed == currentSession) {
+                                currentSession = null;
+                                currentProfile = null;
+                                browserVisible = false;
+                            }
+                            // Hancurkan WebView tertunda di luar callback
+                            // dialog, baru hapus profil WebView-nya.
+                            root.post(() -> {
+                                removed.engine.destroy();
+                                BrowserEngine.deleteWebViewProfile(p.id);
+                            });
+                        } else {
+                            BrowserEngine.deleteWebViewProfile(p.id);
+                        }
+                        repo.delete(p.id);
+                        if (p.id.equals(settings.activeProfileId())) {
+                            settings.setActiveProfileId(null);
+                        }
+                        toast(Lang.t(this, "Profil") + " " + p.code() + " "
+                                + Lang.t(this, "Hapus").toLowerCase());
+                    } catch (Throwable t) {
+                        toast("Profil gagal dihapus: "
+                                + t.getClass().getSimpleName());
+                    }
+                    updateDynamicShortcuts();
+                    showProfiles();
+                })
+                .setNegativeButton(Lang.t(this, "Batal"), null));
+    }
+
+    // ---------- layar browser ----------
+
+    private void openProfile(Profile p) {
+        if (p == null || p.id == null) {
+            toast(Lang.t(this, "Pilih profil dulu."));
+            showProfiles();
+            return;
+        }
+        if (switchingProfile) {
+            return;
+        }
+        lastManualSwitchAt = System.currentTimeMillis();
+        cancelPrewarm();
+        Session cached = sessions.get(p.id);
+        if (cached != null && !cached.engine.isDestroyed()) {
+            // Jalur cepat: sesi masih hidup, tampilkan apa adanya.
+            activateSession(cached, p);
+            return;
+        }
+        if (cached != null) {
+            sessions.remove(p.id);
+        }
+        Session created = null;
+        try {
+            try {
+                created = createSession(p);
+            } catch (Throwable first) {
+                // Kemungkinan tekanan memori dari sesi hangat lain:
+                // bebaskan semua sesi tidak aktif ke state dingin,
+                // lalu coba buat sekali lagi sebelum menyerah.
+                if (created != null) {
+                    sessions.remove(p.id);
+                    Session failed = created;
+                    created = null;
+                    root.post(() -> failed.engine.destroy());
+                }
+                evictDownTo(currentSession, 1);
+                created = createSession(p);
+            }
+            activateSession(created, p);
+        } catch (Throwable t) {
+            // Sesi sebelumnya tidak disentuh sebelum sesi baru terbukti
+            // jadi, jadi kegagalan tidak menjatuhkan aplikasi dan user
+            // tetap berada di sesi yang sedang terbuka.
+            if (created != null) {
+                sessions.remove(p.id);
+                Session failed = created;
+                root.post(() -> failed.engine.destroy());
+            }
+            toast("Profil gagal dibuka: " + t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : " - " + t.getMessage()));
+            if (currentSession != null && currentProfile != null) {
+                activateSession(currentSession, currentProfile);
+            } else {
+                showProfiles();
+            }
+        }
+    }
+
+    /** Bangun layar + mesin satu profil (belum ditampilkan, belum dimuat). */
+    private Session createSession(Profile p) {
+        Session session = new Session();
+        session.profile = p;
+
+        LinearLayout screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setBackgroundColor(Theme.BG);
+        session.screen = screen;
+
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setOrientation(LinearLayout.HORIZONTAL);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setBackgroundColor(Theme.SURFACE);
+        toolbar.setPadding(Theme.dp(this, 8), Theme.dp(this, 6),
+                Theme.dp(this, 8), Theme.dp(this, 6));
+        session.toolbar = toolbar;
+
+        android.widget.ImageButton menuButton =
+                toolbarButton(Theme.ICON_MENU, v -> openDrawer());
+        menuButton.setContentDescription(Lang.t(this, "Menu") + ", "
+                + Lang.t(this, "Profil sebelumnya"));
+        menuButton.setOnLongClickListener(v -> {
+            switchToPreviousProfile();
+            return true;
+        });
+        toolbar.addView(menuButton);
+        toolbar.addView(toolbarButton(Theme.ICON_BACK, v -> showProfiles()));
+
+        TextView title = Theme.text(this, p.label + "  ·  " + p.code(),
+                14, Theme.TEXT, true);
+        title.setSingleLine(true);
+        session.title = title;
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleLp.leftMargin = Theme.dp(this, 6);
+        toolbar.addView(title, titleLp);
+
+        toolbar.addView(toolbarButton(Theme.ICON_SEARCH,
+                v -> toggleFindBar(session)));
+        toolbar.addView(toolbarButton(Theme.ICON_REFRESH, v -> {
+            if (session.engine != null) {
+                session.engine.reload();
+            }
+        }));
+        toolbar.addView(toolbarButton(Theme.ICON_DOWNLOAD, v -> showDownloads()));
+        screen.addView(toolbar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(this, 52)));
+
+        session.findBar = buildFindBar(session);
+        session.findBar.setVisibility(View.GONE);
+        screen.addView(session.findBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(this, 56)));
+
+        ProgressBar progress = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(100);
+        progress.setProgress(0);
+        if (progress.getProgressDrawable() != null) {
+            progress.getProgressDrawable().setColorFilter(
+                    Theme.ACCENT, android.graphics.PorterDuff.Mode.SRC_IN);
+        }
+        session.progress = progress;
+        screen.addView(progress, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(this, 3)));
+
+        session.engine = new BrowserEngine(this, p, settings,
+                new BrowserEngine.Listener() {
+                    @Override
+                    public void onProgress(int percent) {
+                        if (session.progress != null) {
+                            session.progress.setProgress(percent);
+                            session.progress.setVisibility(
+                                    percent >= 100 ? View.GONE : View.VISIBLE);
+                        }
+                        if (percent >= 100 && session != currentSession) {
+                            // Sesi latar selesai dipanaskan: jeda agar
+                            // tidak memakai CPU/baterai diam-diam.
+                            session.engine.pause();
+                        }
+                    }
+
+                    @Override
+                    public void onTitle(String title) {
+                        // Judul profil tetap ditampilkan; judul halaman
+                        // tidak menimpa identitas sesi.
+                    }
+
+                    @Override
+                    public void onExternalUrl(String url) {
+                        if (session == currentSession) {
+                            confirmExternal(url);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String msg) {
+                        if (session == currentSession) {
+                            toast(msg);
+                        }
+                    }
+
+                    @Override
+                    public void onDownload(String url, String contentDisposition,
+                                           String mimeType, String userAgent,
+                                           String suggestedName) {
+                        if (session == currentSession) {
+                            startDownload(session, url, contentDisposition,
+                                    mimeType, userAgent, suggestedName);
+                        }
+                    }
+
+                    @Override
+                    public void onRendererGone() {
+                        // Renderer sesi latar dibunuh sistem demi RAM:
+                        // tandai belum mulai agar aktivasi berikutnya
+                        // membangun ulang + memulihkan halaman.
+                        session.started = false;
+                    }
+
+                    @Override
+                    public void onPageStarted(String url) {
+                        hideSessionError(session);
+                    }
+
+                    @Override
+                    public void onPageFinished(String url, String title) {
+                        hideSessionError(session);
+                        saveLastPath(session, url);
+                    }
+
+                    @Override
+                    public void onPageError(String url, String message) {
+                        if (session == currentSession) {
+                            showSessionError(session, url, message);
+                        }
+                    }
+
+                    @Override
+                    public void onFindResult(int activeMatch, int totalMatches) {
+                        if (session.findCount != null) {
+                            session.findCount.setText(totalMatches == 0
+                                    ? Lang.t(MainActivity.this, "Tidak ditemukan")
+                                    : activeMatch + "/" + totalMatches);
+                        }
+                    }
+
+                    @Override
+                    public void onShowFileChooser(ValueCallback<Uri[]> callback,
+                                                  String[] acceptTypes,
+                                                  boolean multiple) {
+                        if (session == currentSession) {
+                            launchFileChooser(callback, acceptTypes, multiple);
+                        } else if (callback != null) {
+                            try {
+                                callback.onReceiveValue(null);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                });
+        session.engine.setTextZoom(settings.profileTextZoom(p.id));
+        FrameLayout browserFrame = new FrameLayout(this);
+        browserFrame.addView(session.engine.view(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        session.errorOverlay = buildErrorOverlay(session);
+        session.errorOverlay.setVisibility(View.GONE);
+        browserFrame.addView(session.errorOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        screen.addView(browserFrame, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        if (!session.engine.isIsolated()) {
+            TextView warn = Theme.text(this,
+                    Lang.t(this, "MODE SATU PROFIL") + " — "
+                            + Lang.t(this, "WebView perangkat ini tidak mendukung profil terpisah. Perbarui Android System WebView / Chrome agar multi-akun terisolasi bisa dipakai."),
+                    12, Theme.DANGER, false);
+            warn.setPadding(Theme.dp(this, 12), Theme.dp(this, 6),
+                    Theme.dp(this, 12), Theme.dp(this, 6));
+            warn.setBackgroundColor(Theme.SURFACE);
+            session.warn = warn;
+            screen.addView(warn);
+        }
+
+        sessions.put(p.id, session);
+        evictExcessSessions(session);
+        return session;
+    }
+
+    /** Bilah cari di halaman: input, hitungan, sebelum/sesudah, tutup. */
+    private View buildFindBar(Session session) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(Theme.SURFACE);
+        bar.setPadding(Theme.dp(this, 8), Theme.dp(this, 4),
+                Theme.dp(this, 8), Theme.dp(this, 4));
+
+        EditText input = Theme.input(this, Lang.t(this, "Cari di halaman"));
+        input.setSingleLine(true);
+        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        session.findInput = input;
+        input.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start,
+                                          int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start,
+                                      int before, int count) {
+                if (session.engine != null) {
+                    session.engine.findAll(s == null ? "" : s.toString());
+                }
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+            }
+        });
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            if (session.engine != null) {
+                session.engine.findNext(true);
+            }
+            return true;
+        });
+        bar.addView(input, new LinearLayout.LayoutParams(
+                0, Theme.dp(this, 48), 1f));
+
+        TextView count = Theme.text(this, "", 12, Theme.MUTED, false);
+        count.setGravity(Gravity.CENTER);
+        session.findCount = count;
+        bar.addView(count, new LinearLayout.LayoutParams(
+                Theme.dp(this, 72), Theme.dp(this, 48)));
+
+        Button prev = Theme.button(this, "‹", false);
+        prev.setContentDescription(Lang.t(this, "Kembali"));
+        prev.setOnClickListener(v -> {
+            if (session.engine != null) session.engine.findNext(false);
+        });
+        bar.addView(prev, new LinearLayout.LayoutParams(
+                Theme.dp(this, 48), Theme.dp(this, 48)));
+        Button next = Theme.button(this, "›", false);
+        next.setOnClickListener(v -> {
+            if (session.engine != null) session.engine.findNext(true);
+        });
+        bar.addView(next, new LinearLayout.LayoutParams(
+                Theme.dp(this, 48), Theme.dp(this, 48)));
+        Button close = Theme.button(this, "×", false);
+        close.setContentDescription(Lang.t(this, "Tutup"));
+        close.setOnClickListener(v -> toggleFindBar(session));
+        bar.addView(close, new LinearLayout.LayoutParams(
+                Theme.dp(this, 48), Theme.dp(this, 48)));
+        return bar;
+    }
+
+    private void toggleFindBar(Session session) {
+        if (session == null || session.findBar == null) {
+            return;
+        }
+        boolean show = session.findBar.getVisibility() != View.VISIBLE;
+        session.findBar.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show && session.findInput != null) {
+            session.findInput.requestFocus();
+            InputMethodManager imm = (InputMethodManager)
+                    getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showSoftInput(session.findInput,
+                        InputMethodManager.SHOW_IMPLICIT);
+            }
+        } else if (session.engine != null) {
+            session.engine.clearFind();
+            if (session.findCount != null) {
+                session.findCount.setText("");
+            }
+        }
+    }
+
+    /** Layar gagal muat yang rapi di atas WebView, dengan tombol coba lagi. */
+    private View buildErrorOverlay(Session session) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(Theme.BG);
+        int pad = Theme.dp(this, 32);
+        box.setPadding(pad, pad, pad, pad);
+        box.addView(Theme.logo(this, 72));
+        box.addView(Theme.spacer(this, 16));
+        TextView title = Theme.text(this,
+                Lang.t(this, "Halaman gagal dimuat"), 22, Theme.TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        box.addView(title);
+        box.addView(Theme.spacer(this, 8));
+        TextView detail = Theme.text(this,
+                Lang.t(this, "Periksa koneksi internet, lalu coba lagi. Halaman akan dimuat ulang otomatis saat koneksi kembali."),
+                14, Theme.MUTED, false);
+        detail.setGravity(Gravity.CENTER);
+        session.errorText = detail;
+        box.addView(detail);
+        box.addView(Theme.spacer(this, 20));
+        Button retry = Theme.button(this, Lang.t(this, "Coba lagi"), true);
+        retry.setOnClickListener(v -> {
+            hideSessionError(session);
+            if (session.engine != null) {
+                if (session.lastErrorUrl != null) {
+                    session.engine.loadUrlOrHome(session.lastErrorUrl);
+                } else {
+                    session.engine.reload();
+                }
+            }
+        });
+        box.addView(retry, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(this, 56)));
+        return box;
+    }
+
+    private void showSessionError(Session session, String url, String message) {
+        if (session == null || session.errorOverlay == null) {
+            return;
+        }
+        session.lastErrorUrl = url;
+        if (session.errorText != null && message != null
+                && !message.trim().isEmpty()) {
+            session.errorText.setText(message + "\n\n" + Lang.t(this,
+                    "Periksa koneksi internet, lalu coba lagi. Halaman akan dimuat ulang otomatis saat koneksi kembali."));
+        }
+        session.errorOverlay.setVisibility(View.VISIBLE);
+        session.errorOverlay.bringToFront();
+    }
+
+    private void hideSessionError(Session session) {
+        if (session != null && session.errorOverlay != null) {
+            session.errorOverlay.setVisibility(View.GONE);
+        }
+    }
+
+    /** Simpan hanya path muse.ai (tanpa query/fragment) untuk pemulihan. */
+    private void saveLastPath(Session session, String url) {
+        if (session == null || session.profile == null || url == null) {
+            return;
+        }
+        try {
+            Uri uri = Uri.parse(url);
+            if ("https".equalsIgnoreCase(uri.getScheme())
+                    && "muse.ai".equalsIgnoreCase(uri.getHost())) {
+                String path = uri.getPath();
+                settings.setProfileLastPath(session.profile.id,
+                        path == null || path.isEmpty() ? "/" : path);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Mulai sesi sekali: pulihkan state dingin bila ada, selain itu home. */
+    private void startSession(Session session) {
+        if (session == null || session.started || session.profile == null) {
+            return;
+        }
+        session.started = true;
+        Bundle cold = coldStates.remove(session.profile.id);
+        String url = coldUrls.remove(session.profile.id);
+        if (cold != null && session.engine.restoreState(cold)) {
+            return;
+        }
+        if (url != null) {
+            session.engine.loadUrlOrHome(url);
+            return;
+        }
+        String lastPath = settings.profileLastPath(session.profile.id);
+        if (lastPath != null && !"/".equals(lastPath)) {
+            session.engine.loadUrlOrHome("https://muse.ai" + lastPath);
+        } else {
+            session.engine.loadHome();
+        }
+    }
+
+    /**
+     * Tampilkan sesi: sesi lama dijeda (bukan dihancurkan), sesi tujuan
+     * dilanjutkan apa adanya. Halaman hanya dimuat pada pembukaan pertama.
+     */
+    private void activateSession(Session session, Profile p) {
+        if (session == null || p == null) {
+            return;
+        }
+        switchingProfile = true;
+        try {
+            closeDrawer();
+            if (currentSession != null && currentSession != session) {
+                currentSession.engine.pause();
+            }
+            if (currentProfile != null && !currentProfile.id.equals(p.id)) {
+                previousProfileId = currentProfile.id;
+            }
+            session.profile = p;
+            if (session.title != null) {
+                session.title.setText(p.label + "  ·  " + p.code());
+            }
+            currentSession = session;
+            currentProfile = p;
+            settings.setActiveProfileId(p.id);
+            settings.setProfileLastOpenedAt(p.id, System.currentTimeMillis());
+            onProfileList = false;
+            browserVisible = true;
+            if (content == null || content.getChildCount() == 0
+                    || content.getChildAt(0) != session.screen) {
+                setContent(session.screen);
+            }
+            session.engine.resume();
+            startSession(session);
+        } finally {
+            switchingProfile = false;
+        }
+        schedulePrewarm(2000);
+    }
+
+    /**
+     * Jumlah sesi hangat: mode baterai pilihan user di atas adaptasi RAM.
+     * Irit 2, Seimbang adaptif RAM (2-5), Performa adaptif+1 maks 6.
+     */
+    private int warmLimit() {
+        int adaptive = 3;
+        try {
+            ActivityManager am = (ActivityManager)
+                    getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                if (am.isLowRamDevice()) {
+                    adaptive = 2;
+                } else {
+                    ActivityManager.MemoryInfo info =
+                            new ActivityManager.MemoryInfo();
+                    am.getMemoryInfo(info);
+                    long gb = info.totalMem / (1024L * 1024L * 1024L);
+                    adaptive = gb >= 8 ? 5 : gb >= 6 ? 4 : 3;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        String mode = settings == null ? "seimbang" : settings.batteryMode();
+        int limit;
+        if ("irit".equals(mode)) {
+            limit = 2;
+        } else if ("performa".equals(mode)) {
+            limit = Math.min(6, adaptive + 1);
+        } else {
+            limit = adaptive;
+        }
+        // Stabil ±10 profil: makin banyak profil, makin ketat batas
+        // hangatnya. Profil selebihnya tetap dingin (state tersimpan),
+        // bukan dipaksa hidup semua.
+        try {
+            int profileCount = safeCount();
+            if (profileCount >= 8) {
+                limit = Math.min(limit, "performa".equals(mode) ? 5 : 4);
+            }
+            ActivityManager am = (ActivityManager)
+                    getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo info =
+                        new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(info);
+                long availMb = info.availMem / (1024L * 1024L);
+                if (info.lowMemory || availMb < 700) {
+                    limit = Math.min(limit, 2);
+                } else if (availMb < 1100) {
+                    limit = Math.min(limit, 3);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return Math.max(1, limit);
+    }
+
+    /**
+     * Batas prewarm sadar baterai + mode pilihan user: hemat daya sistem
+     * atau baterai <25% tanpa cas menurunkannya, Performa lebih longgar.
+     */
+    private int prewarmLimit() {
+        int limit = warmLimit();
+        String mode = settings == null ? "seimbang" : settings.batteryMode();
+        try {
+            PowerManager pm = (PowerManager)
+                    getSystemService(Context.POWER_SERVICE);
+            boolean powerSave = pm != null && pm.isPowerSaveMode();
+            Intent battery = registerReceiver(null,
+                    new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            boolean lowBattery = false;
+            if (battery != null) {
+                int level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                int status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+                        || status == BatteryManager.BATTERY_STATUS_FULL;
+                lowBattery = !charging && level >= 0 && scale > 0
+                        && level * 100 / scale < 25;
+            }
+            if (powerSave || lowBattery) {
+                if ("irit".equals(mode)) {
+                    return 1;
+                }
+                if ("performa".equals(mode)) {
+                    return Math.min(3, limit);
+                }
+                return Math.min(2, limit);
+            }
+        } catch (Throwable ignored) {
+        }
+        return limit;
+    }
+
+    private long prewarmIntervalMs() {
+        String mode = settings == null ? "seimbang" : settings.batteryMode();
+        boolean manyProfiles = false;
+        try {
+            manyProfiles = safeCount() >= 8;
+        } catch (Throwable ignored) {
+        }
+        if ("irit".equals(mode)) {
+            return manyProfiles ? 12000 : 8000;
+        }
+        if ("performa".equals(mode)) {
+            return manyProfiles ? 4000 : 2000;
+        }
+        return manyProfiles ? 7000 : 4000;
+    }
+
+    /** Batasi cache hangat; yang dikeluarkan disimpan sebagai state dingin. */
+    private void evictExcessSessions(Session keep) {
+        evictDownTo(keep, warmLimit());
+    }
+
+    private void evictDownTo(Session keep, int limit) {
+        while (sessions.size() > limit) {
+            boolean evicted = false;
+            Iterator<Map.Entry<String, Session>> it =
+                    sessions.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Session> entry = it.next();
+                Session candidate = entry.getValue();
+                if (candidate != currentSession && candidate != keep) {
+                    String id = entry.getKey();
+                    it.remove();
+                    saveColdState(id, candidate);
+                    // Hancurkan tertunda, sesudah pergantian layar selesai.
+                    root.post(() -> candidate.engine.destroy());
+                    evicted = true;
+                    break;
+                }
+            }
+            if (!evicted) {
+                return;
+            }
+        }
+    }
+
+    /** Simpan state + URL terakhir sesi dingin (maks 10 profil). */
+    private void saveColdState(String profileId, Session session) {
+        if (profileId == null || session == null) {
+            return;
+        }
+        try {
+            Bundle state = new Bundle();
+            if (session.engine.saveState(state)) {
+                coldStates.put(profileId, state);
+            }
+            String url = session.engine.currentUrl();
+            if (url != null) {
+                coldUrls.put(profileId, url);
+            }
+            while (coldStates.size() > MAX_COLD_STATES) {
+                Iterator<String> it = coldStates.keySet().iterator();
+                if (!it.hasNext()) {
+                    break;
+                }
+                String eldest = it.next();
+                it.remove();
+                coldUrls.remove(eldest);
+            }
+            while (coldUrls.size() > MAX_COLD_STATES) {
+                Iterator<String> it = coldUrls.keySet().iterator();
+                if (!it.hasNext()) {
+                    break;
+                }
+                it.next();
+                it.remove();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Panaskan sesi profil lain satu per satu di latar (maksimum cache),
+     * diprioritaskan profil aktif terakhir, agar ganti profil berikutnya
+     * instan. Tidak berjalan saat terkunci / aplikasi di latar.
+     */
+    private void schedulePrewarm(long delayMs) {
+        cancelPrewarm();
+        if (sessions.size() > warmLimit()) {
+            evictDownTo(currentSession, warmLimit());
+        }
+        if (sessions.size() >= prewarmLimit()) {
+            return;
+        }
+        // Stabil ±10 profil: jangan memanaskan sesi latar selagi user
+        // aktif ganti-ganti profil; beri jeda tenang 15 detik dari
+        // pergantian manual terakhir agar CPU/RAM fokus ke sesi aktif.
+        long quietRemaining = PREWARM_QUIET_AFTER_MANUAL_MS
+                - (System.currentTimeMillis() - lastManualSwitchAt);
+        long effectiveDelay = Math.max(delayMs,
+                quietRemaining > 0 ? quietRemaining + 1000 : 0);
+        prewarmRunnable = () -> {
+            prewarmRunnable = null;
+            if (!unlocked || lockOverlay != null || isFinishing()
+                    || sessions.size() >= prewarmLimit()) {
+                return;
+            }
+            if (System.currentTimeMillis() - lastManualSwitchAt
+                    < PREWARM_QUIET_AFTER_MANUAL_MS) {
+                schedulePrewarm(2000);
+                return;
+            }
+            List<Profile> profiles = sortedProfiles(safeProfiles());
+            // Kandidat prewarm dibatasi: profil aktif terakhir, profil
+            // sebelumnya, yang disematkan, dan 3 yang paling baru
+            // dipakai. Profil lain yang jarang disentuh tetap dingin
+            // sampai dibuka manual, tidak dipanaskan bergiliran.
+            java.util.Set<String> recentIds = new java.util.HashSet<>();
+            List<Profile> byRecent = new ArrayList<>(profiles);
+            Collections.sort(byRecent, Comparator.comparingLong(
+                    (Profile profile) -> settings.profileLastOpenedAt(profile.id))
+                    .reversed());
+            for (Profile candidate : byRecent) {
+                if (recentIds.size() >= 3) {
+                    break;
+                }
+                if (candidate != null && candidate.id != null
+                        && settings.profileLastOpenedAt(candidate.id) > 0) {
+                    recentIds.add(candidate.id);
+                }
+            }
+            String activeId = settings.activeProfileId();
+            Profile next = null;
+            for (int pass = 0; pass < 3 && next == null; pass++) {
+                for (Profile candidate : profiles) {
+                    if (candidate == null || candidate.id == null
+                            || sessions.containsKey(candidate.id)) {
+                        continue;
+                    }
+                    boolean eligible = candidate.id.equals(activeId)
+                            || candidate.id.equals(previousProfileId)
+                            || settings.profilePinned(candidate.id)
+                            || recentIds.contains(candidate.id);
+                    if (!eligible) {
+                        continue;
+                    }
+                    if (pass == 0 && !candidate.id.equals(activeId)) {
+                        continue;
+                    }
+                    if (pass == 1 && !candidate.id.equals(previousProfileId)
+                            && !settings.profilePinned(candidate.id)) {
+                        continue;
+                    }
+                    next = candidate;
+                    break;
+                }
+            }
+            if (next == null) {
+                return;
+            }
+            try {
+                Session warmed = createSession(next);
+                startSession(warmed);
+                if (warmed != currentSession) {
+                    // Tetap dijeda sesudah loading selesai (onProgress);
+                    // prioritas renderer langsung di-waive dari awal.
+                    warmed.engine.pause();
+                }
+            } catch (Throwable ignored) {
+                // Pemanasan latar gagal tidak boleh mengganggu sesi aktif;
+                // profil itu tetap bisa dibuka manual seperti biasa.
+                sessions.remove(next.id);
+                return;
+            }
+            schedulePrewarm(prewarmIntervalMs());
+        };
+        prewarmHandler.postDelayed(prewarmRunnable, effectiveDelay);
+    }
+
+    private void cancelPrewarm() {
+        if (prewarmRunnable != null) {
+            prewarmHandler.removeCallbacks(prewarmRunnable);
+            prewarmRunnable = null;
+        }
+    }
+
+    private android.widget.ImageButton toolbarButton(
+            int kind, View.OnClickListener listener) {
+        // Ikon modern simpel: visual lingkaran 40dp, target sentuh 48dp,
+        // garis tepi beraksen saat disentuh.
+        android.widget.ImageButton b = Theme.iconButton(this, kind);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                Theme.dp(this, 48), Theme.dp(this, 48));
+        lp.leftMargin = 0;
+        lp.rightMargin = 0;
+        b.setLayoutParams(lp);
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    // ---------- drawer sesi ----------
+
+    private void openDrawer() {
+        drawer.setBackgroundColor(Theme.DRAWER);
+        rebuildDrawer();
+        drawer.setVisibility(View.VISIBLE);
+        scrim.setVisibility(View.VISIBLE);
+        drawer.animate().translationX(0).setDuration(220).start();
+        drawerOpen = true;
+    }
+
+    private void closeDrawer() {
+        if (!drawerOpen) {
+            return;
+        }
+        drawerOpen = false;
+        scrim.setVisibility(View.GONE);
+        drawer.animate().translationX(-drawerWidth).setDuration(200)
+                .withEndAction(() -> drawer.setVisibility(View.INVISIBLE)).start();
+    }
+
+    private void rebuildDrawer() {
+        drawer.removeAllViews();
+        int pad = Theme.dp(this, 18);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(pad, Theme.dp(this, 22), pad, Theme.dp(this, 10));
+        head.addView(Theme.logo(this, 48));
+        LinearLayout headTitles = new LinearLayout(this);
+        headTitles.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams headTitlesLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        headTitlesLp.leftMargin = Theme.dp(this, 12);
+        headTitles.addView(Theme.text(this, "Multi Muse", 22, Theme.TEXT, true));
+        TextView headSub = Theme.text(this,
+                Lang.t(this, "Browser Privat Muse"),
+                11, Theme.MUTED, false);
+        headSub.setSingleLine(true);
+        headTitles.addView(headSub);
+        head.addView(headTitles, headTitlesLp);
+        drawer.addView(head);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(pad, Theme.dp(this, 6), pad, Theme.dp(this, 12));
+        scroll.addView(body);
+        drawer.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        body.addView(sectionLabel(Lang.t(this, "SESI PROFIL")));
+        List<Profile> profiles = safeProfiles();
+        if (profiles.isEmpty()) {
+            body.addView(Theme.text(this, Lang.t(this, "Belum ada profil"),
+                    14, Theme.MUTED, false));
+        }
+        final List<View> profileRows = new ArrayList<>();
+        if (profiles.size() > 5) {
+            EditText search = Theme.input(this, Lang.t(this, "Cari profil"));
+            search.setSingleLine(true);
+            search.addTextChangedListener(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start,
+                                              int count, int after) {
+                }
+
+                @Override
+                public void onTextChanged(CharSequence s, int start,
+                                          int before, int count) {
+                    String query = s == null ? ""
+                            : s.toString().trim().toLowerCase(java.util.Locale.ROOT);
+                    for (View row : profileRows) {
+                        Object tag = row.getTag();
+                        row.setVisibility(query.isEmpty()
+                                || (tag != null && tag.toString().contains(query))
+                                ? View.VISIBLE : View.GONE);
+                    }
+                }
+
+                @Override
+                public void afterTextChanged(Editable s) {
+                }
+            });
+            LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(this, 52));
+            searchLp.bottomMargin = Theme.dp(this, 10);
+            body.addView(search, searchLp);
+        }
+        for (Profile p : sortedProfiles(profiles)) {
+            boolean active = currentProfile != null && p.id.equals(currentProfile.id);
+            View row = profileDrawerRow(p, active,
+                    profileAvatarColor(p, profiles), v -> openProfile(p));
+            row.setTag((p.label + " " + p.code())
+                    .toLowerCase(java.util.Locale.ROOT));
+            profileRows.add(row);
+            body.addView(row);
+        }
+
+        body.addView(Theme.spacer(this, 14));
+        body.addView(sectionLabel(Lang.t(this, "LAINNYA")));
+        body.addView(drawerRow(Lang.t(this, "Semua profil"), null, false,
+                Theme.ICON_PROFILES,
+                v -> { closeDrawer(); showProfiles(); }));
+        body.addView(drawerRow(Lang.t(this, "Settings"), null, false,
+                Theme.ICON_SHIELD,
+                v -> { closeDrawer(); showSecurity(); }));
+        body.addView(drawerRow(Lang.t(this, "Unduhan"), null, false,
+                Theme.ICON_DOWNLOAD,
+                v -> { closeDrawer(); showDownloads(); }));
+
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.VERTICAL);
+        foot.setPadding(pad, Theme.dp(this, 10), pad, Theme.dp(this, 18));
+        Button add = Theme.button(this, Lang.t(this, "+ Profil baru"), true);
+        add.setOnClickListener(v -> { closeDrawer(); promptCreateProfile(); });
+        foot.addView(add, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(this, 56)));
+        drawer.addView(foot);
+    }
+
+    private TextView sectionLabel(String s) {
+        TextView t = Theme.text(this, s, 12, Theme.MUTED, true);
+        t.setPadding(0, Theme.dp(this, 8), 0, Theme.dp(this, 8));
+        return t;
+    }
+
+    /** Baris drawer profil: avatar inisial + nama + status sesi. */
+    private View profileDrawerRow(Profile profile, boolean active,
+                                  int avatarColor,
+                                  View.OnClickListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Theme.dp(this, 12), Theme.dp(this, 10),
+                Theme.dp(this, 12), Theme.dp(this, 10));
+        row.setBackground(Theme.clickableEdge(this,
+                active ? Theme.SURFACE_UP : Theme.SURFACE, 16,
+                active ? Theme.ACCENT : Theme.LINE));
+        Theme.applyTouchPress(row);
+        row.setMinimumHeight(Theme.dp(this, 60));
+        row.addView(Theme.avatar(this, profile.label, profile.id, 40, avatarColor,
+                loadAvatarBitmap(profile)));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams textsLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textsLp.leftMargin = Theme.dp(this, 12);
+        texts.addView(Theme.text(this, profile.label, 16,
+                active ? Theme.ACCENT : Theme.TEXT, active));
+        int statusColor = active ? Theme.ACCENT
+                : sessions.containsKey(profile.id) ? 0xFF22D3EE : Theme.MUTED;
+        texts.addView(Theme.text(this,
+                sessionStatusLabel(profile) + "  ·  " + profile.code()
+                        + (settings.profilePinned(profile.id)
+                                ? "  ·  " + Lang.t(this, "Disematkan") : ""),
+                12, statusColor, active));
+        row.addView(texts, textsLp);
+        row.setContentDescription(profile.label + ", "
+                + sessionStatusLabel(profile));
+        row.setSelected(active);
+        row.setOnClickListener(listener);
+        row.setOnLongClickListener(v -> {
+            showProfileMenu(profile);
+            return true;
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = Theme.dp(this, 4);
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    private View drawerRow(String title, String subtitle, boolean active,
+                           int iconKind, View.OnClickListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Theme.dp(this, 12), Theme.dp(this, 10),
+                Theme.dp(this, 14), Theme.dp(this, 10));
+        row.setBackground(Theme.clickableEdge(this,
+                active ? Theme.SURFACE_UP : Theme.SURFACE, 16,
+                active ? Theme.ACCENT : Theme.LINE));
+        Theme.applyTouchPress(row);
+        row.setMinimumHeight(Theme.dp(this, 60));
+        row.addView(Theme.smallIcon(this, iconKind));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams textsLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textsLp.leftMargin = Theme.dp(this, 12);
+        texts.addView(Theme.text(this, title, 16,
+                active ? Theme.ACCENT : Theme.TEXT, active));
+        if (subtitle != null) {
+            texts.addView(Theme.text(this, subtitle, 12, Theme.MUTED, false));
+        }
+        row.addView(texts, textsLp);
+        row.setContentDescription(subtitle == null ? title
+                : title + ", " + subtitle);
+        row.setSelected(active);
+        row.setOnClickListener(listener);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = Theme.dp(this, 4);
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    // ---------- layar lain ----------
+
+    private void showSecurity() {
+        onProfileList = false;
+        browserVisible = false;
+        if (currentSession != null) {
+            currentSession.engine.pause();
+        }
+        downloadsVisibleProfileId = null;
+        Profile active = currentProfile != null
+                ? currentProfile : lastActiveProfile();
+        View view;
+        try {
+            view = SecurityView.build(this, DeviceInfo.collect(this), settings,
+                buildDiagnostics(),
+                active == null ? null : active.label + " · " + active.code(),
+                active == null ? 100 : settings.profileTextZoom(active.id),
+                new SecurityView.Callback() {
+                    @Override
+                    public void onToggleAppLock(boolean v) {
+                        settings.setAppLockEnabled(v);
+                    }
+
+                    @Override
+                    public void onToggleMeta(boolean v) {
+                        settings.setMetaLoginAllowed(v);
+                    }
+
+                    @Override
+                    public void onToggleDomainLog(boolean v) {
+                        settings.setDomainLogEnabled(v);
+                    }
+
+                    @Override
+                    public void onClearDomainLog() {
+                        settings.clearDomainLog();
+                        showSecurity();
+                    }
+
+                    @Override
+                    public void onBack() {
+                        backToProfilesOrBrowser();
+                    }
+
+                    @Override
+                    public void onLanguageChanged() {
+                        showSecurity();
+                    }
+
+                    @Override
+                    public void onThemeChanged(String themeId) {
+                        settings.setThemeId(themeId);
+                        Theme.applyPalette(themeId);
+                        applySystemBars();
+                        refreshChromeColors();
+                        showSecurity();
+                    }
+
+                    @Override
+                    public void onBatteryModeChanged(String mode) {
+                        settings.setBatteryMode(mode);
+                        evictDownTo(currentSession, warmLimit());
+                        schedulePrewarm(800);
+                        showSecurity();
+                    }
+
+                    @Override
+                    public void onToggleAutoOpenLast(boolean v) {
+                        settings.setAutoOpenLast(v);
+                    }
+
+                    @Override
+                    public void onToggleRestoreLastPage(boolean v) {
+                        settings.setRestoreLastPage(v);
+                    }
+
+                    @Override
+                    public void onTextZoomChanged(int percent) {
+                        Profile target = currentProfile != null
+                                ? currentProfile : lastActiveProfile();
+                        if (target == null) {
+                            toast(Lang.t(MainActivity.this, "Pilih profil dulu."));
+                            return;
+                        }
+                        settings.setProfileTextZoom(target.id, percent);
+                        Session session = sessions.get(target.id);
+                        if (session != null) {
+                            session.engine.setTextZoom(percent);
+                        }
+                        showSecurity();
+                    }
+
+                    @Override
+                    public void onCopyDiagnostics() {
+                        copyDiagnostics();
+                    }
+
+                    @Override
+                    public void onShowChangelog() {
+                        showChangelog();
+                    }
+
+                    @Override
+                    public void onCopyCrashReport() {
+                        copyCrashReport();
+                    }
+
+                    @Override
+                    public void onOpenHistory() {
+                        showHistory();
+                    }
+                });
+        } catch (Throwable t) {
+            showFallbackError(t);
+            return;
+        }
+        setContent(view);
+    }
+
+    private void showDownloads() {
+        showDownloadsFor(currentProfile != null
+                ? currentProfile : lastActiveProfile());
+    }
+
+    private void showDownloadsFor(Profile p) {
+        if (p == null) {
+            toast(Lang.t(this, "Pilih profil dulu."));
+            return;
+        }
+        final Profile profile = p;
+        onProfileList = false;
+        browserVisible = false;
+        downloadsVisibleProfileId = profile.id;
+        if (currentSession != null) {
+            currentSession.engine.pause();
+        }
+        // Berkas lama yang tersimpan generik "unduhan" tanpa ekstensi
+        // diperbaiki namanya dari isi berkasnya sebelum daftar tampil;
+        // salinan bernama benar ikut disimpan ke Download/Multi Muse
+        // (tanpa duplikat, diam bila sudah ada).
+        for (File repaired : repairDownloadFileNames(profile)) {
+            saveDownloadToPhone(profile, repaired, true, true);
+        }
+        List<DownloadsView.ActiveDownload> active = new ArrayList<>();
+        for (ActiveDownload item : activeDownloads.values()) {
+            if (profile.id.equals(item.profileId)) {
+                active.add(new DownloadsView.ActiveDownload(
+                        item.key, item.fileName, item.downloaded,
+                        item.total, item.speedBps));
+            }
+        }
+        View view;
+        try {
+            view = DownloadsView.build(this, profile, active,
+                    new DownloadsView.Callback() {
+            @Override
+            public void onBack() {
+                backToProfilesOrBrowser();
+            }
+
+            @Override
+            public void onOpenFile(File f) {
+                openDownloadedFile(profile, f);
+            }
+
+            @Override
+            public void onShareFile(File f) {
+                shareDownloadedFile(profile, f);
+            }
+
+            @Override
+            public void onSaveToPhone(File f) {
+                saveDownloadToPhone(profile, f, true);
+            }
+
+            @Override
+            public void onCancelDownload(String key) {
+                cancelDownload(key);
+            }
+
+            @Override
+            public void onDeleteFile(File f) {
+                showDialog(new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(Lang.t(MainActivity.this, "Hapus") + " " + f.getName() + "?")
+                        .setPositiveButton(Lang.t(MainActivity.this, "Hapus"), (d, w) -> {
+                            if (f.delete()) {
+                                toast(f.getName() + " — "
+                                        + Lang.t(MainActivity.this, "Hapus"));
+                                showDownloads();
+                            } else {
+                                toast("Berkas gagal dihapus: " + f.getName());
+                            }
+                        })
+                        .setNegativeButton(Lang.t(MainActivity.this, "Batal"), null));
+            }
+            });
+        } catch (Throwable t) {
+            showFallbackError(t);
+            return;
+        }
+        setContent(view);
+    }
+
+    private void showHistory() {
+        Profile profile = currentProfile != null
+                ? currentProfile : lastActiveProfile();
+        if (profile == null || currentSession == null
+                || !profile.id.equals(currentSession.profile.id)) {
+            toast(Lang.t(this, "Pilih profil dulu."));
+            return;
+        }
+        onProfileList = false;
+        browserVisible = false;
+        downloadsVisibleProfileId = null;
+        currentSession.engine.pause();
+        final Session session = currentSession;
+        View view;
+        try {
+            view = HistoryView.build(this,
+                    profile.label + " · " + profile.code(),
+                    session.engine.history(), new HistoryView.Callback() {
+                        @Override
+                        public void onBack() {
+                            backToProfilesOrBrowser();
+                        }
+
+                        @Override
+                        public void onOpenUrl(String url) {
+                            activateSession(session, profile);
+                            session.started = true;
+                            session.engine.loadUrlOrHome(url);
+                        }
+
+                        @Override
+                        public void onClear() {
+                            session.engine.clearHistory();
+                            showHistory();
+                        }
+                    });
+        } catch (Throwable t) {
+            showFallbackError(t);
+            return;
+        }
+        setContent(view);
+    }
+
+    /** Laporan diagnostik tanpa label profil/URL/token/cookie. */
+    private String buildDiagnostics() {
+        StringBuilder sb = new StringBuilder();
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            sb.append("Multi Muse ").append(info.versionName)
+                    .append(" (").append(info.versionCode).append(")\n");
+        } catch (Throwable ignored) {
+            sb.append("Multi Muse\n");
+        }
+        DeviceInfo.Info device = DeviceInfo.collect(this);
+        sb.append("Android ").append(device.androidVersion)
+                .append(" (API ").append(device.api).append(") tier ")
+                .append(device.tier).append("\n");
+        sb.append("WebView ").append(device.webViewPackage)
+                .append(" ").append(device.webViewVersion).append("\n");
+        sb.append("Multi-profile: ").append(device.multiProfile).append("\n");
+        try {
+            ActivityManager am = (ActivityManager)
+                    getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo memory =
+                        new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(memory);
+                sb.append("RAM total ").append(DownloadsView.formatSize(memory.totalMem))
+                        .append(", tersedia ")
+                        .append(DownloadsView.formatSize(memory.availMem))
+                        .append(", lowRam ").append(am.isLowRamDevice()).append("\n");
+            }
+        } catch (Throwable ignored) {
+        }
+        sb.append("Mode baterai: ").append(settings.batteryMode())
+                .append(", sesi hangat ").append(sessions.size())
+                .append("/").append(warmLimit())
+                .append(", state dingin ").append(coldStates.size())
+                .append(", unduhan berjalan ").append(activeDownloads.size())
+                .append("\n");
+        sb.append("Stabil 10 profil: prewarm hanya sematan/terbaru, ")
+                .append("jeda 15 dtk sesudah ganti manual, state dingin maks ")
+                .append(MAX_COLD_STATES).append("\n");
+        sb.append("Bahasa ").append(Lang.code(this))
+                .append(", tema ").append(settings.themeId()).append("\n");
+        List<Profile> profiles = safeProfiles();
+        sb.append("Profil: ").append(profiles.size()).append("\n");
+        for (Profile profile : profiles) {
+            long bytes = 0;
+            try {
+                bytes = dirSize(ProfileRepository.profileDir(this, profile.id));
+            } catch (Throwable ignored) {
+            }
+            sb.append("- ").append(profile.code()).append(" ")
+                    .append(sessionStatusLabel(profile)).append(", folder ")
+                    .append(DownloadsView.formatSize(bytes)).append("\n");
+        }
+        sb.append("Bukan aplikasi resmi Meta dan tidak berafiliasi dengan Meta.");
+        return sb.toString();
+    }
+
+    private long dirSize(File file) {
+        if (file == null || !file.exists()) {
+            return 0;
+        }
+        if (file.isFile()) {
+            return Math.max(0, file.length());
+        }
+        long total = 0;
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                total += dirSize(child);
+            }
+        }
+        return total;
+    }
+
+    private void copyDiagnostics() {
+        try {
+            ClipboardManager clipboard = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText(
+                        "Multi Muse diagnostics", buildDiagnostics()));
+                toast(Lang.t(this, "Laporan diagnostik disalin."));
+            }
+        } catch (Throwable t) {
+            toast("Laporan gagal disalin: " + t.getClass().getSimpleName());
+        }
+    }
+
+    private void showChangelog() {
+        String text =
+                "v2.8.4 — Subjudul drawer\n"
+                + "• Tulisan di bawah nama Multi Muse diganti menjadi "
+                + "\"Browser Privat Muse\" di semua bahasa\n\n"
+                + "v2.8.3 — Unduhan maksimal: nama asli berkas\n"
+                + "• Nama berkas kini sesuai aslinya: atribut download "
+                + "halaman, File.name, label tombol, Content-Disposition, "
+                + "dan URL ditangkap sebelum unduhan blob/data/HTTPS "
+                + "dimulai, tidak lagi generik \"unduhan\" tanpa ekstensi\n"
+                + "• Ekstensi dibuktikan isi berkas (magic bytes + "
+                + "direktori ZIP): APK/PDF/PNG/ZIP/DOCX/dll tetap benar "
+                + "walau server memberi MIME generik octet-stream\n"
+                + "• Berkas lama bernama generik diperbaiki otomatis saat "
+                + "daftar Unduhan dibuka; APK lama diberi nama label + "
+                + "versi dari dalam paketnya dan salinan bernama benar "
+                + "disimpan ke Download/Multi Muse tanpa duplikat\n"
+                + "• Kartu unduhan berjalan menampilkan kecepatan + sisa "
+                + "waktu dan tombol Batal; berkas sebagian dibersihkan\n"
+                + "• Buka berkas .apk langsung ke installer sistem, "
+                + "Bagikan/Simpan ke HP memakai MIME yang benar, ketuk "
+                + "notifikasi unduhan membuka daftar Unduhan profil itu\n\n"
+                + "v2.8.2 — Fix bug unduhan blob\n"
+                + "• Halaman mencabut blob URL seketika sesudah klik unduh, "
+                + "sehingga unduhan blob selalu gagal dibaca. Sekarang "
+                + "objek Blob ditangkap saat dibuat di halaman internal "
+                + "(4 terakhir, maks 100 MB) dan dibaca dari tangkapan "
+                + "itu; fetch blob URL hanya cadangan\n\n"
+                + "v2.8.1 — Ikon bulat Sharingan\n"
+                + "• Ikon maskot devil kini bulat kompatibel semua HP: "
+                + "adaptive icon Android 8+ dan ikon bulat transparan "
+                + "untuk launcher lama\n"
+                + "• Mata lebih lebar merah pola tomoe seperti Sharingan, "
+                + "senyum lebar bergigi drakula\n\n"
+                + "v2.8.0 — Fix unduhan & simpan di HP\n"
+                + "• Unduhan HTTPS kini membawa cookie sesi profil ini "
+                + "hanya saat mengunduh, jadi berkas berlogin tidak "
+                + "ditolak server; cookie tidak disimpan/ditampilkan\n"
+                + "• Unduhan blob: dan data: dari halaman kini didukung\n"
+                + "• Hasil unduhan disalin ke folder Download/Multi Muse "
+                + "di HP, terlihat di File Manager; tombol Simpan ke HP "
+                + "di daftar Unduhan untuk berkas lama\n"
+                + "• User-Agent unduhan diteruskan apa adanya, nama "
+                + "berkas tanpa ekstensi dilengkapi dari tipe berkas\n\n"
+                + "v2.7.2 — Ikon maskot devil api biru\n"
+                + "• Ikon aplikasi diganti maskot bulu krem versi devil: "
+                + "dua tanduk hitam, bola api hitam-biru, api hitam dan "
+                + "biru epik 2K\n\n"
+                + "v2.7.1 — Ikon devil\n"
+                + "• Ikon aplikasi baru: huruf M kaca biru-ungu realistis "
+                + "bertanduk dua, mata menyala, senyum nakal\n"
+                + "• Desain orisinal terinspirasi spark AI, bukan logo "
+                + "resmi Muse/Meta; aplikasi tetap tidak resmi\n\n"
+                + "v2.7.0 — Stabil ±10 profil\n"
+                + "• Prewarm hanya profil disematkan, sebelumnya, dan 3 "
+                + "paling baru dipakai; profil jarang disentuh tetap dingin\n"
+                + "• Prewarm diam 15 detik sesudah ganti profil manual, "
+                + "interval lebih renggang bila profil 8+\n"
+                + "• Batas sesi hangat menyesuaikan jumlah profil dan RAM "
+                + "tersedia nyata\n"
+                + "• Perbaikan onTrimMemory: UI tersembunyi tidak lagi "
+                + "mengosongkan sesi hangat\n"
+                + "• Gagal buat sesi dicoba lagi sekali sesudah sesi "
+                + "hangat lain dibebaskan; state dingin maks 12\n\n"
+                + "v2.6.1 — Google dihapus\n"
+                + "• Layanan Google tidak kompatibel dan alurnya tetap "
+                + "membuka browser sistem, jadi baris Google, sakelar "
+                + "Settings, dan allowlist host Google dihapus\n"
+                + "• Tautan Google kembali seperti situs eksternal lain: "
+                + "konfirmasi buka di luar Multi Muse\n\n"
+                + "v2.5.0 — Foto profil per profil\n"
+                + "• Tekan lama profil > Foto profil: pilih foto dari galeri "
+                + "atau hapus foto\n"
+                + "• Foto dipotong lingkaran di drawer, daftar profil, dan "
+                + "shortcut ikon aplikasi; tersimpan lokal 256x256\n\n"
+                + "v2.4.1 — Nama menu lebih ringkas\n"
+                + "• Keamanan & status perangkat menjadi Settings\n"
+                + "• Unduhan profil aktif menjadi Unduhan\n"
+                + "• Riwayat pindah ke Settings > Logs\n\n"
+                + "v2.4.0 — Polish & Stabilitas\n"
+                + "• Avatar inisial 2 huruf + warna unik antar-profil\n"
+                + "• Drawer: kepala ringkas, ikon menu, status berwarna, "
+                + "cari profil bila >5, urutan terakhir dipakai\n"
+                + "• Tekan lama profil: menu cepat buka/semat/edit/unduhan/"
+                + "riwayat/hapus\n"
+                + "• Tekan lama tombol menu: lompat ke profil sebelumnya\n"
+                + "• Catatan rilis + salin laporan crash di Diagnostik\n\n"
+                + "v2.3.0 — Profesional + Produktivitas\n"
+                + "• Status Aktif/Hangat/Dingin, avatar, sematkan+cari profil\n"
+                + "• Mode baterai Irit/Seimbang/Performa, buka profil "
+                + "terakhir otomatis, pulihkan halaman terakhir\n"
+                + "• Shortcut ikon aplikasi, tautan muse.ai, diagnostik\n"
+                + "• Download manager + notifikasi, cari di halaman, zoom "
+                + "teks per profil, riwayat sesi, layar gagal muat + "
+                + "muat ulang otomatis saat online\n\n"
+                + "v2.1.0 — Optimasi ±10 profil irit baterai\n"
+                + "• Tiga tingkat sesi aktif/hangat/dingin, prewarm sadar "
+                + "baterai, perlindungan RAM kritis\n\n"
+                + "v2.0.0 — Multi Muse\n"
+                + "• Sesi keep-alive anti force-close ganti profil, nama "
+                + "Multi Muse";
+        showDialog(new AlertDialog.Builder(this)
+                .setTitle(Lang.t(this, "Catatan rilis"))
+                .setMessage(text)
+                .setPositiveButton("OK", null));
+    }
+
+    private void copyCrashReport() {
+        try {
+            File crash = new File(getFilesDir(), "crash-last.txt");
+            if (!crash.isFile()) {
+                toast(Lang.t(this, "Tidak ada laporan crash tersimpan."));
+                return;
+            }
+            StringBuilder sb = new StringBuilder();
+            try (FileInputStream in = new FileInputStream(crash)) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) != -1
+                        && sb.length() < 60000) {
+                    sb.append(new String(buffer, 0, read,
+                            StandardCharsets.UTF_8));
+                }
+            }
+            ClipboardManager clipboard = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText(
+                        "Multi Muse crash report", sb.toString()));
+                toast(Lang.t(this, "Laporan crash disalin."));
+            }
+        } catch (Throwable t) {
+            toast("Laporan crash gagal disalin: "
+                    + t.getClass().getSimpleName());
+        }
+    }
+
+    private void backToProfilesOrBrowser() {
+        downloadsVisibleProfileId = null;
+        if (currentSession != null && currentProfile != null
+                && !currentSession.engine.isDestroyed()) {
+            // Sesi cache yang sama dipasang lagi: halaman tidak dimuat ulang.
+            activateSession(currentSession, currentProfile);
+        } else if (currentProfile != null) {
+            openProfile(currentProfile);
+        } else {
+            showProfiles();
+        }
+    }
+
+    private void openDownloadedFile(Profile profile, File f) {
+        try {
+            boolean apk = f.getName().toLowerCase(java.util.Locale.ROOT)
+                    .endsWith(".apk");
+            if (apk && Build.VERSION.SDK_INT >= 26
+                    && !getPackageManager().canRequestPackageInstalls()) {
+                // Android mewajibkan izin "instal aplikasi tak dikenal"
+                // per aplikasi; arahkan user menyalakannya untuk Multi
+                // Muse, sesudah itu ketuk Buka lagi -> installer sistem
+                // tetap meminta konfirmasi instal seperti biasa.
+                toast(Lang.t(this,
+                        "Izinkan Multi Muse memasang aplikasi, lalu ketuk Buka lagi."));
+                Intent settingsIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                suppressNextLock = true;
+                startActivity(settingsIntent);
+                return;
+            }
+            Uri uri = FileShareProvider.uriFor(profile.id, f);
+            String mime = getContentResolver().getType(uri);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri,
+                    mime != null ? mime : "application/octet-stream");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            suppressNextLock = true;
+            startActivity(intent);
+        } catch (Throwable e) {
+            suppressNextLock = false;
+            toast("Tidak ada aplikasi untuk membuka berkas ini.");
+        }
+    }
+
+    private void shareDownloadedFile(Profile profile, File f) {
+        try {
+            Uri uri = FileShareProvider.uriFor(profile.id, f);
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            String mime = getContentResolver().getType(uri);
+            intent.setType(mime != null ? mime : "application/octet-stream");
+            intent.putExtra(Intent.EXTRA_STREAM, uri);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            suppressNextLock = true;
+            startActivity(Intent.createChooser(intent,
+                    Lang.t(this, "Bagikan") + " " + f.getName()));
+        } catch (Throwable e) {
+            suppressNextLock = false;
+            toast("Tidak ada aplikasi untuk membagikan berkas ini.");
+        }
+    }
+
+    // ---------- unduhan, berkas, tautan eksternal ----------
+
+    private void startDownload(Session session, String url,
+                               String contentDisposition, String mimeType,
+                               String userAgent, String suggestedName) {
+        if (currentProfile == null || session == null) {
+            return;
+        }
+        final Profile profile = currentProfile;
+        final ActiveDownload item = new ActiveDownload();
+        item.key = profile.id + ":" + System.nanoTime();
+        item.profileId = profile.id;
+        item.profileLabel = profile.label;
+        item.suggestedName = suggestedName;
+        item.startedAt = System.currentTimeMillis();
+        item.lastAt = item.startedAt;
+        item.fileName = DownloadHelper.sanitizeFileName(
+                url, contentDisposition, mimeType, suggestedName);
+        activeDownloads.put(item.key, item);
+        requestNotificationPermissionIfNeeded();
+        requestStoragePermissionIfNeeded();
+        toast(Lang.t(this, "Mengunduh") + " " + item.fileName + "…");
+        String lower = url == null ? "" : url.trim().toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("blob:")) {
+            startBlobDownload(session, profile, item, url.trim(),
+                    contentDisposition, mimeType);
+            return;
+        }
+        try {
+            DownloadHelper.CancellationToken token = DownloadHelper.download(
+                this, profile, url, contentDisposition,
+                mimeType, userAgent,
+                downloadUrl -> session.engine.cookieForUrl(downloadUrl),
+                suggestedName,
+                new DownloadHelper.Callback() {
+                    @Override
+                    public void onProgress(String fileName, long downloaded,
+                                           long total) {
+                        item.fileName = fileName;
+                        updateDownloadSpeed(item, downloaded, total);
+                        refreshDownloadsIfVisible(profile.id);
+                    }
+
+                    @Override
+                    public void onDone(File file) {
+                        finishDownload(profile, item, file);
+                    }
+
+                    @Override
+                    public void onError(String msg) {
+                        failDownload(profile, item, msg);
+                    }
+                });
+            item.cancelAction = token::cancel;
+        } catch (Throwable t) {
+            failDownload(profile, item,
+                    "Unduhan gagal dimulai: " + t.getClass().getSimpleName());
+        }
+    }
+
+    /** Kecepatan unduhan diratakan (EMA) untuk kartu progres + ETA. */
+    private void updateDownloadSpeed(ActiveDownload item, long downloaded,
+                                     long total) {
+        long now = System.currentTimeMillis();
+        long elapsed = now - item.lastAt;
+        if (elapsed >= 250 && downloaded >= item.lastBytes) {
+            long instant = (downloaded - item.lastBytes) * 1000L / elapsed;
+            item.speedBps = item.speedBps <= 0 ? instant
+                    : (item.speedBps * 2 + instant) / 3;
+            item.lastBytes = downloaded;
+            item.lastAt = now;
+        }
+        item.downloaded = downloaded;
+        item.total = total;
+    }
+
+    /** Batalkan unduhan berjalan; berkas sebagian dibersihkan. */
+    private void cancelDownload(String key) {
+        ActiveDownload item = key == null ? null : activeDownloads.remove(key);
+        if (item == null) {
+            return;
+        }
+        item.cancelled = true;
+        try {
+            if (item.cancelAction != null) {
+                item.cancelAction.run();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (item.partialFile != null && item.partialFile.exists()) {
+            item.partialFile.delete();
+        }
+        toast(Lang.t(this, "Unduhan dibatalkan") + ": " + item.fileName);
+        refreshDownloadsIfVisible(item.profileId, true);
+    }
+
+    /** Unduhan blob: berkas hanya ada di memori halaman, dibaca per potongan. */
+    private void startBlobDownload(Session session, Profile profile,
+                                   ActiveDownload item, String blobUrl,
+                                   String contentDisposition, String mimeType) {
+        final File[] targetHolder = new File[1];
+        final FileOutputStream[] outHolder = new FileOutputStream[1];
+        item.cancelAction = () -> {
+            closeQuietly(outHolder[0]);
+            outHolder[0] = null;
+            if (targetHolder[0] != null && targetHolder[0].exists()) {
+                targetHolder[0].delete();
+            }
+        };
+        session.engine.readBlob(blobUrl, new BrowserEngine.BlobCallback() {
+            @Override
+            public void onMeta(String suggestedName, String blobMime,
+                               long total) {
+                if (suggestedName != null && !suggestedName.trim().isEmpty()
+                        && (item.suggestedName == null
+                        || item.suggestedName.trim().isEmpty())) {
+                    item.suggestedName = suggestedName;
+                    String mime = mimeType != null && !mimeType.trim().isEmpty()
+                            ? mimeType : blobMime;
+                    item.fileName = DownloadHelper.sanitizeFileName(
+                            null, contentDisposition, mime, suggestedName);
+                }
+                item.total = total;
+            }
+
+            @Override
+            public void onChunk(byte[] chunk, long done, long total,
+                                String blobMime) {
+                if (item.cancelled
+                        || !activeDownloads.containsKey(item.key)) {
+                    closeQuietly(outHolder[0]);
+                    outHolder[0] = null;
+                    if (targetHolder[0] != null
+                            && targetHolder[0].exists()) {
+                        targetHolder[0].delete();
+                    }
+                    return;
+                }
+                try {
+                    if (outHolder[0] == null) {
+                        File dir = ProfileRepository.downloadsDir(
+                                MainActivity.this, profile.id);
+                        if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
+                            throw new IllegalStateException("folder");
+                        }
+                        String mime = mimeType != null && !mimeType.trim().isEmpty()
+                                ? mimeType : blobMime;
+                        // Nama asli dari halaman + ekstensi dibuktikan
+                        // isi potongan pertama (APK/PDF/PNG/dll), bukan
+                        // MIME generik octet-stream dari blob.
+                        String name = DownloadHelper.ensureExtension(
+                                DownloadHelper.sanitizeFileName(null,
+                                        contentDisposition, mime,
+                                        item.suggestedName),
+                                mime, chunk, chunk.length);
+                        item.fileName = name;
+                        File target = DownloadHelper.uniqueFile(dir, name);
+                        targetHolder[0] = target;
+                        item.partialFile = target;
+                        item.fileName = target.getName();
+                        outHolder[0] = new FileOutputStream(target);
+                    }
+                    outHolder[0].write(chunk);
+                    updateDownloadSpeed(item, done, total);
+                    refreshDownloadsIfVisible(profile.id);
+                } catch (Throwable t) {
+                    closeQuietly(outHolder[0]);
+                    outHolder[0] = null;
+                    failDownload(profile, item,
+                            "Berkas blob tidak bisa disimpan di HP.");
+                }
+            }
+
+            @Override
+            public void onDone(long total, String blobMime) {
+                if (item.cancelled
+                        || !activeDownloads.containsKey(item.key)) {
+                    closeQuietly(outHolder[0]);
+                    outHolder[0] = null;
+                    if (targetHolder[0] != null
+                            && targetHolder[0].exists()) {
+                        targetHolder[0].delete();
+                    }
+                    return;
+                }
+                try {
+                    if (outHolder[0] == null) {
+                        // Blob kosong: tetap buat berkas kosong bernama benar.
+                        File dir = ProfileRepository.downloadsDir(
+                                MainActivity.this, profile.id);
+                        if (!dir.exists()) {
+                            dir.mkdirs();
+                        }
+                        String mime = mimeType != null && !mimeType.trim().isEmpty()
+                                ? mimeType : blobMime;
+                        String name = DownloadHelper.sanitizeFileName(
+                                null, contentDisposition, mime,
+                                item.suggestedName);
+                        targetHolder[0] = DownloadHelper.uniqueFile(dir, name);
+                        item.partialFile = targetHolder[0];
+                        item.fileName = targetHolder[0].getName();
+                        outHolder[0] = new FileOutputStream(targetHolder[0]);
+                    }
+                    outHolder[0].flush();
+                    outHolder[0].close();
+                    outHolder[0] = null;
+                    finishDownload(profile, item, targetHolder[0]);
+                } catch (Throwable t) {
+                    closeQuietly(outHolder[0]);
+                    failDownload(profile, item,
+                            "Berkas blob tidak bisa disimpan di HP.");
+                }
+            }
+
+            @Override
+            public void onError(String msg) {
+                if (item.cancelled
+                        || !activeDownloads.containsKey(item.key)) {
+                    closeQuietly(outHolder[0]);
+                    outHolder[0] = null;
+                    if (targetHolder[0] != null
+                            && targetHolder[0].exists()) {
+                        targetHolder[0].delete();
+                    }
+                    return;
+                }
+                closeQuietly(outHolder[0]);
+                outHolder[0] = null;
+                if (targetHolder[0] != null && targetHolder[0].exists()) {
+                    targetHolder[0].delete();
+                }
+                failDownload(profile, item, msg);
+            }
+        });
+    }
+
+    private void closeQuietly(FileOutputStream out) {
+        if (out != null) {
+            try {
+                out.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** Selesai: salin ke Download/Multi Muse agar terlihat di File Manager HP. */
+    private void finishDownload(Profile profile, ActiveDownload item, File file) {
+        activeDownloads.remove(item.key);
+        item.partialFile = null;
+        if (file != null) {
+            item.fileName = file.getName();
+        }
+        refreshDownloadsIfVisible(profile.id, true);
+        saveDownloadToPhone(profile, file, false);
+    }
+
+    private void failDownload(Profile profile, ActiveDownload item, String msg) {
+        if (item.cancelled || !activeDownloads.containsKey(item.key)) {
+            return;
+        }
+        activeDownloads.remove(item.key);
+        toast(msg);
+        notifyDownload(profile, item.fileName, false);
+        refreshDownloadsIfVisible(profile.id, true);
+    }
+
+
+    /**
+     * Perbaiki nama berkas lama yang tersimpan generik ("unduhan"
+     * tanpa ekstensi, bug sebelum v2.8.3) dari isi berkasnya sendiri:
+     * ekstensi dari magic bytes / direktori ZIP, dan untuk APK nama
+     * diambil dari label + versi paket di dalam APK itu. Berkas yang
+     * sudah bernama asli tidak pernah diubah. Mengembalikan berkas
+     * yang berhasil diganti namanya.
+     */
+    private List<File> repairDownloadFileNames(Profile profile) {
+        List<File> repaired = new ArrayList<>();
+        try {
+            File dir = ProfileRepository.downloadsDir(this, profile.id);
+            File[] entries = dir == null ? null : dir.listFiles();
+            if (entries == null) {
+                return repaired;
+            }
+            for (File f : entries) {
+                if (f == null || !f.isFile()
+                        || f.getName().endsWith(".part")) {
+                    continue;
+                }
+                String desired = desiredRepairedName(f);
+                if (desired == null || desired.equals(f.getName())) {
+                    continue;
+                }
+                File target = DownloadHelper.uniqueFile(dir, desired);
+                if (f.renameTo(target)) {
+                    repaired.add(target);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return repaired;
+    }
+
+    private String desiredRepairedName(File f) {
+        String name = f.getName();
+        boolean generic = DownloadHelper.isGenericDownloadName(name);
+        boolean hasExt = DownloadHelper.hasPlausibleExtension(name);
+        if (!generic && hasExt) {
+            return null;
+        }
+        byte[] header = readFileHeader(f, 256 * 1024);
+        if (header.length == 0) {
+            return null;
+        }
+        String sniffed = DownloadHelper.extensionForBytes(
+                header, header.length);
+        if (".zip".equals(sniffed) || ".apk".equals(sniffed)) {
+            String zipExt = zipContainerExtension(f);
+            if (!zipExt.isEmpty()) {
+                sniffed = zipExt;
+            }
+        }
+        if (sniffed.isEmpty()) {
+            return null;
+        }
+        if (generic && ".apk".equals(sniffed)) {
+            String archiveName = apkArchiveName(f);
+            if (archiveName != null) {
+                return archiveName;
+            }
+        }
+        String desired;
+        if (hasExt) {
+            if (!generic || name.toLowerCase(java.util.Locale.ROOT)
+                    .endsWith(sniffed)) {
+                return null;
+            }
+            desired = name.substring(0, name.lastIndexOf('.')) + sniffed;
+        } else {
+            desired = name + sniffed;
+        }
+        return DownloadHelper.sanitizeFileName(null, null, null, desired);
+    }
+
+    private byte[] readFileHeader(File f, int maxBytes) {
+        try (InputStream in = new FileInputStream(f)) {
+            byte[] buffer = new byte[maxBytes];
+            int total = 0;
+            int read;
+            while (total < maxBytes
+                    && (read = in.read(buffer, total, maxBytes - total)) != -1) {
+                total += read;
+            }
+            byte[] header = new byte[total];
+            System.arraycopy(buffer, 0, header, 0, total);
+            return header;
+        } catch (Throwable t) {
+            return new byte[0];
+        }
+    }
+
+    /** Bedakan APK/DOCX/XLSX/PPTX/JAR dari ZIP biasa lewat entri ZIP. */
+    private String zipContainerExtension(File f) {
+        boolean manifest = false;
+        boolean dex = false;
+        boolean word = false;
+        boolean excel = false;
+        boolean powerpoint = false;
+        boolean jarManifest = false;
+        boolean classFile = false;
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(f)) {
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> entries =
+                    zip.entries();
+            int seen = 0;
+            while (entries.hasMoreElements() && seen++ < 4096) {
+                String entry = entries.nextElement().getName();
+                if ("AndroidManifest.xml".equals(entry)) {
+                    manifest = true;
+                } else if (entry.matches("classes[0-9]*\\.dex")) {
+                    dex = true;
+                } else if ("word/document.xml".equals(entry)) {
+                    word = true;
+                } else if ("xl/workbook.xml".equals(entry)) {
+                    excel = true;
+                } else if ("ppt/presentation.xml".equals(entry)) {
+                    powerpoint = true;
+                } else if ("META-INF/MANIFEST.MF".equals(entry)) {
+                    jarManifest = true;
+                } else if (entry.endsWith(".class")) {
+                    classFile = true;
+                }
+            }
+        } catch (Throwable t) {
+            return "";
+        }
+        if (manifest && dex) {
+            return ".apk";
+        }
+        if (word) {
+            return ".docx";
+        }
+        if (excel) {
+            return ".xlsx";
+        }
+        if (powerpoint) {
+            return ".pptx";
+        }
+        if (jarManifest && classFile) {
+            return ".jar";
+        }
+        return ".zip";
+    }
+
+    /** Nama dari label + versi di dalam APK, mis. "Multi Muse 2.8.2.apk". */
+    private String apkArchiveName(File f) {
+        try {
+            PackageInfo info = getPackageManager()
+                    .getPackageArchiveInfo(f.getAbsolutePath(), 0);
+            if (info == null || info.applicationInfo == null) {
+                return null;
+            }
+            info.applicationInfo.sourceDir = f.getAbsolutePath();
+            info.applicationInfo.publicSourceDir = f.getAbsolutePath();
+            CharSequence label = getPackageManager()
+                    .getApplicationLabel(info.applicationInfo);
+            if (label == null || label.toString().trim().isEmpty()) {
+                return null;
+            }
+            String desired = label.toString().trim()
+                    + (info.versionName == null
+                    || info.versionName.trim().isEmpty()
+                    ? "" : " " + info.versionName.trim()) + ".apk";
+            String clean = DownloadHelper.sanitizeFileName(
+                    null, null, "application/vnd.android.package-archive",
+                    desired);
+            return DownloadHelper.isGenericDownloadName(clean) ? null : clean;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void saveDownloadToPhone(Profile profile, File file,
+                                     boolean fromButton) {
+        saveDownloadToPhone(profile, file, fromButton, false);
+    }
+
+    private void saveDownloadToPhone(Profile profile, File file,
+                                     boolean fromButton,
+                                     boolean silentIfAlreadySaved) {
+        requestStoragePermissionIfNeeded();
+        Thread t = new Thread(() -> {
+            boolean[] alreadySaved = new boolean[1];
+            String savedName = exportToPublicDownloads(file, alreadySaved);
+            runOnUiThread(() -> {
+                if (savedName != null) {
+                    if (!(alreadySaved[0] && silentIfAlreadySaved)) {
+                        toast(Lang.t(MainActivity.this, alreadySaved[0]
+                                ? "Sudah ada di Download/Multi Muse"
+                                : "Tersimpan di Download/Multi Muse")
+                                + ": " + savedName);
+                    }
+                    if (!fromButton) {
+                        notifyDownload(profile, savedName, true);
+                    }
+                } else {
+                    if (!silentIfAlreadySaved) {
+                        toast("Tersimpan di folder profil aplikasi: "
+                                + file.getName()
+                                + ". Ketuk Simpan ke HP di daftar Unduhan "
+                                + "untuk menyalinnya ke Download.");
+                    }
+                    if (!fromButton) {
+                        notifyDownload(profile, file.getName(), true);
+                    }
+                }
+            });
+        }, "pralume-export-download");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
+     * Salin berkas ke folder publik Download/Multi Muse.
+     * Android 10+: MediaStore tanpa izin. Android 9 ke bawah: folder
+     * publik langsung (butuh izin penyimpanan yang diminta terpisah).
+     * Mengembalikan nama tampil hasil salinan, atau null bila gagal.
+     */
+    private String exportToPublicDownloads(File file,
+                                           boolean[] alreadySaved) {
+        if (file == null || !file.isFile()) {
+            return null;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                if (publicDownloadExists(file)) {
+                    if (alreadySaved != null) {
+                        alreadySaved[0] = true;
+                    }
+                    return file.getName();
+                }
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, file.getName());
+                String mime = mimeForFile(file.getName());
+                if (mime != null) {
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                }
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + "/Multi Muse");
+                values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                Uri uri = getContentResolver().insert(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) {
+                    return null;
+                }
+                try (InputStream in = new FileInputStream(file);
+                     OutputStream out = getContentResolver()
+                             .openOutputStream(uri)) {
+                    if (out == null) {
+                        getContentResolver().delete(uri, null, null);
+                        return null;
+                    }
+                    byte[] buffer = new byte[64 * 1024];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                    }
+                    out.flush();
+                } catch (Throwable e) {
+                    try {
+                        getContentResolver().delete(uri, null, null);
+                    } catch (Throwable ignored) {
+                    }
+                    return null;
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                getContentResolver().update(uri, done, null, null);
+                return file.getName();
+            }
+            File dir = new File(Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS), "Multi Muse");
+            if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
+                return null;
+            }
+            File existing = new File(dir, file.getName());
+            if (existing.isFile() && existing.length() == file.length()) {
+                if (alreadySaved != null) {
+                    alreadySaved[0] = true;
+                }
+                return existing.getName();
+            }
+            File target = DownloadHelper.uniqueFile(dir, file.getName());
+            try (InputStream in = new FileInputStream(file);
+                 OutputStream out = new FileOutputStream(target)) {
+                byte[] buffer = new byte[64 * 1024];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, read);
+                }
+                out.flush();
+            }
+            return target.getName();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** True bila salinan nama+ukuran sama sudah ada di Download/Multi Muse. */
+    private boolean publicDownloadExists(File file) {
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    new String[]{MediaStore.MediaColumns.DISPLAY_NAME,
+                            MediaStore.MediaColumns.SIZE,
+                            MediaStore.MediaColumns.RELATIVE_PATH},
+                    MediaStore.MediaColumns.DISPLAY_NAME + "=? AND "
+                            + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                    new String[]{file.getName(),
+                            Environment.DIRECTORY_DOWNLOADS + "/Multi Muse%"},
+                    null);
+            if (cursor == null) {
+                return false;
+            }
+            int sizeIndex = cursor.getColumnIndex(
+                    MediaStore.MediaColumns.SIZE);
+            while (cursor.moveToNext()) {
+                if (sizeIndex >= 0 && cursor.getLong(sizeIndex)
+                        == file.length()) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (cursor != null) {
+                try {
+                    cursor.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private String mimeForFile(String name) {
+        if (name == null) {
+            return null;
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) {
+            return null;
+        }
+        String ext = name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
+        switch (ext) {
+            case "apk":
+                return "application/vnd.android.package-archive";
+            case "pdf":
+                return "application/pdf";
+            case "zip":
+                return "application/zip";
+            case "png":
+                return "image/png";
+            case "jpg":
+            case "jpeg":
+                return "image/jpeg";
+            case "mp4":
+                return "video/mp4";
+            case "mp3":
+                return "audio/mpeg";
+            case "docx":
+                return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case "xlsx":
+                return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            case "pptx":
+                return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+            default:
+                return MimeTypeMap.getSingleton()
+                        .getMimeTypeFromExtension(ext);
+        }
+    }
+
+    private void requestStoragePermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            return;
+        }
+        try {
+            if (checkSelfPermission("android.permission.WRITE_EXTERNAL_STORAGE")
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(
+                        new String[]{"android.permission.WRITE_EXTERNAL_STORAGE"},
+                        REQ_STORAGE);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void refreshDownloadsIfVisible(String profileId) {
+        refreshDownloadsIfVisible(profileId, false);
+    }
+
+    private void refreshDownloadsIfVisible(String profileId, boolean force) {
+        if (profileId == null || !profileId.equals(downloadsVisibleProfileId)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!force && now - lastDownloadsRefreshAt < 700) {
+            return;
+        }
+        lastDownloadsRefreshAt = now;
+        showDownloads();
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < 33) {
+            return;
+        }
+        try {
+            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(
+                        new String[]{"android.permission.POST_NOTIFICATIONS"},
+                        REQ_NOTIFICATIONS);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Notifikasi unduhan selesai/gagal; ketuk membuka profilnya. */
+    private void notifyDownload(Profile profile, String fileName, boolean success) {
+        try {
+            NotificationManager manager = (NotificationManager)
+                    getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationChannel channel = new NotificationChannel(
+                        DOWNLOAD_CHANNEL, Lang.t(this, "Unduhan"),
+                        NotificationManager.IMPORTANCE_DEFAULT);
+                manager.createNotificationChannel(channel);
+            }
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.setAction(Intent.ACTION_VIEW);
+            intent.putExtra(EXTRA_PROFILE_ID, profile.id);
+            intent.putExtra(EXTRA_OPEN_DOWNLOADS, true);
+            intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 23) {
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pending = PendingIntent.getActivity(
+                    this, profile.id.hashCode(), intent, flags);
+            Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(this, DOWNLOAD_CHANNEL)
+                    : new Notification.Builder(this);
+            Notification notification = builder
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle(success
+                            ? Lang.t(this, "Unduhan") + " ✓"
+                            : Lang.t(this, "Unduhan") + " ✕")
+                    .setContentText((fileName == null ? "" : fileName)
+                            + " · " + profile.label)
+                    .setContentIntent(pending)
+                    .setAutoCancel(true)
+                    .build();
+            manager.notify((profile.id + fileName).hashCode(), notification);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void launchFileChooser(ValueCallback<Uri[]> callback,
+                                   String[] acceptTypes, boolean multiple) {
+        if (fileCallback != null) {
+            try {
+                fileCallback.onReceiveValue(null);
+            } catch (Throwable ignored) {
+            }
+        }
+        fileCallback = callback;
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        if (acceptTypes != null && acceptTypes.length == 1
+                && acceptTypes[0] != null && acceptTypes[0].contains("/")) {
+            intent.setType(acceptTypes[0]);
+        } else {
+            intent.setType("*/*");
+            // acceptTypes bisa berisi ekstensi (".pdf") yang bukan MIME;
+            // meneruskannya sebagai EXTRA_MIME_TYPES membuat pemilih berkas
+            // kosong di sebagian perangkat. Saring yang berbentuk tipe/subtipe.
+            if (acceptTypes != null && acceptTypes.length > 0) {
+                java.util.List<String> mimes = new java.util.ArrayList<>();
+                for (String type : acceptTypes) {
+                    if (type != null && type.contains("/")) {
+                        mimes.add(type.trim());
+                    }
+                }
+                if (!mimes.isEmpty()) {
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES,
+                            mimes.toArray(new String[0]));
+                }
+            }
+        }
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+        try {
+            suppressNextLock = true;
+            startActivityForResult(
+                    Intent.createChooser(intent, Lang.t(this, "Buka")),
+                    REQ_FILE_CHOOSER);
+        } catch (Throwable e) {
+            suppressNextLock = false;
+            fileCallback = null;
+            try {
+                callback.onReceiveValue(null);
+            } catch (Throwable ignored) {
+            }
+            toast("Pemilih berkas tidak tersedia.");
+        }
+    }
+
+    private void confirmExternal(String url) {
+        if (externalDialogShowing || isFinishing() || isDestroyed()) {
+            return;
+        }
+        externalDialogShowing = true;
+        String host = NavigationPolicy.hostOf(url);
+        boolean shown = showDialog(new AlertDialog.Builder(this)
+                .setTitle(Lang.t(this, "Buka di luar Multi Muse?"))
+                .setMessage((host != null ? host + "\n" : "")
+                        + Lang.t(this, "Tautan ini dibuka di browser sistem."))
+                .setPositiveButton(Lang.t(this, "Buka"), (d, w) -> {
+                    try {
+                        suppressNextLock = true;
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                    } catch (Throwable e) {
+                        suppressNextLock = false;
+                        toast("Tidak bisa membuka tautan ini.");
+                    }
+                })
+                .setNegativeButton(Lang.t(this, "Batal"), null)
+                .setOnDismissListener(d -> externalDialogShowing = false));
+        if (!shown) {
+            externalDialogShowing = false;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (AppLock.handleActivityResult(requestCode, resultCode)) {
+            return;
+        }
+        if (requestCode == REQ_AVATAR) {
+            String profileId = pendingAvatarProfileId;
+            pendingAvatarProfileId = null;
+            if (resultCode == RESULT_OK && data != null
+                    && data.getData() != null && profileId != null) {
+                if (saveAvatarFromUri(profileId, data.getData())) {
+                    toast(Lang.t(this, "Foto profil diperbarui."));
+                    refreshAvatarUi();
+                } else {
+                    toast(Lang.t(this, "Gagal membaca foto itu."));
+                }
+            }
+            return;
+        }
+        if (requestCode == REQ_FILE_CHOOSER && fileCallback != null) {
+            Uri[] result = null;
+            if (resultCode == RESULT_OK && data != null) {
+                if (data.getClipData() != null) {
+                    int n = data.getClipData().getItemCount();
+                    result = new Uri[n];
+                    for (int i = 0; i < n; i++) {
+                        result[i] = data.getClipData().getItemAt(i).getUri();
+                    }
+                } else if (data.getData() != null) {
+                    result = new Uri[]{data.getData()};
+                }
+            }
+            ValueCallback<Uri[]> cb = fileCallback;
+            fileCallback = null;
+            try {
+                cb.onReceiveValue(result);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    // ---------- umum ----------
+
+    private void setContent(View view) {
+        if (view == null || content == null) {
+            return;
+        }
+        if (view.getParent() instanceof ViewGroup) {
+            ((ViewGroup) view.getParent()).removeView(view);
+        }
+        root.setBackgroundColor(Theme.BG);
+        content.removeAllViews();
+        content.addView(view, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void toast(String msg) {
+        if (msg == null || msg.isEmpty() || isFinishing()) {
+            return;
+        }
+        try {
+            runOnUiThread(() -> {
+                try {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void showCrashReportIfAny() {
+        try {
+            File f = new File(getFilesDir(), "crash-last.txt");
+            if (!f.isFile()) {
+                return;
+            }
+            crashReportPending = false;
+            // Baca via stream biasa (java.nio.file.Files baru ada API 26;
+            // di API 24-25 cara lama melempar dan laporan tidak pernah tampil).
+            StringBuilder sb = new StringBuilder();
+            try (FileInputStream in = new FileInputStream(f)) {
+                byte[] buffer = new byte[4096];
+                int read;
+                while ((read = in.read(buffer)) != -1 && sb.length() < 8192) {
+                    sb.append(new String(buffer, 0, read, StandardCharsets.UTF_8));
+                }
+            }
+            String text = sb.toString();
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+            if (text.length() > 1600) {
+                text = text.substring(0, 1600) + "\n…";
+            }
+            showDialog(new AlertDialog.Builder(this)
+                    .setTitle("Aplikasi sempat berhenti")
+                    .setMessage(text)
+                    .setPositiveButton("OK", null));
+        } catch (Throwable ignored) {
+        }
+    }
+
+
+    /**
+     * Mode layar penuh imersif: status bar dan navigation bar disembunyikan,
+     * konten aplikasi memakai seluruh tinggi layar termasuk area cutout.
+     * Swipe dari tepi atas/bawah memunculkan bar sistem sementara; sesudah
+     * itu Android menyembunyikannya lagi. Toolbar profil tetap tampil agar
+     * menu, kembali, muat ulang, dan unduhan selalu mudah dijangkau.
+     */
+    private void applySystemBars() {
+        try {
+            android.view.Window window = getWindow();
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                android.view.WindowManager.LayoutParams attrs = window.getAttributes();
+                attrs.layoutInDisplayCutoutMode =
+                        android.view.WindowManager.LayoutParams
+                                .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(attrs);
+            }
+
+            View decor = window.getDecorView();
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                window.setDecorFitsSystemWindows(false);
+                android.view.WindowInsetsController controller =
+                        decor.getWindowInsetsController();
+                if (controller != null) {
+                    controller.setSystemBarsBehavior(
+                            android.view.WindowInsetsController
+                                    .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    int appearance = Theme.currentPalette().light
+                            ? android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                            : 0;
+                    controller.setSystemBarsAppearance(appearance,
+                            android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                    controller.hide(android.view.WindowInsets.Type.statusBars()
+                            | android.view.WindowInsets.Type.navigationBars());
+                }
+            } else {
+                int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                if (Theme.currentPalette().light) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
+                }
+                decor.setSystemUiVisibility(flags);
+            }
+        } catch (Throwable ignored) {
+            // Perangkat lama / OEM tertentu bisa menolak sebagian flag;
+            // aplikasi tetap jalan normal tanpa force close.
+        }
+    }
+
+    /** Warnai ulang chrome semua sesi cache sesudah ganti tema. */
+    private void refreshChromeColors() {
+        root.setBackgroundColor(Theme.BG);
+        drawer.setBackgroundColor(Theme.DRAWER);
+        for (Session session : sessions.values()) {
+            if (session.toolbar != null) {
+                session.toolbar.setBackgroundColor(Theme.SURFACE);
+                if (session.toolbar instanceof ViewGroup) {
+                    ViewGroup group = (ViewGroup) session.toolbar;
+                    for (int i = 0; i < group.getChildCount(); i++) {
+                        View child = group.getChildAt(i);
+                        if (child instanceof android.widget.ImageButton) {
+                            Theme.refreshIconButton(
+                                    (android.widget.ImageButton) child);
+                        }
+                    }
+                }
+            }
+            if (session.title != null) {
+                session.title.setTextColor(Theme.TEXT);
+            }
+            if (session.warn instanceof TextView) {
+                session.warn.setBackgroundColor(Theme.SURFACE);
+                ((TextView) session.warn).setTextColor(Theme.DANGER);
+            }
+            if (session.progress != null
+                    && session.progress.getProgressDrawable() != null) {
+                session.progress.getProgressDrawable().setColorFilter(
+                        Theme.ACCENT, android.graphics.PorterDuff.Mode.SRC_IN);
+            }
+            if (session.screen != null) {
+                session.screen.setBackgroundColor(Theme.BG);
+            }
+            if (session.findBar != null) {
+                session.findBar.setBackgroundColor(Theme.SURFACE);
+            }
+            if (session.errorOverlay != null) {
+                session.errorOverlay.setBackgroundColor(Theme.BG);
+            }
+        }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        // Geser dari tepi kiri membuka panel sesi.
+        if (!drawerOpen && lockOverlay == null) {
+            if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                touchDownX = ev.getX();
+                edgeSwipeCandidate = touchDownX <= Theme.dp(this, 28);
+            } else if (ev.getAction() == MotionEvent.ACTION_MOVE
+                    && edgeSwipeCandidate
+                    && ev.getX() - touchDownX > Theme.dp(this, 64)) {
+                edgeSwipeCandidate = false;
+                openDrawer();
+                return true;
+            } else if (ev.getAction() == MotionEvent.ACTION_UP
+                    || ev.getAction() == MotionEvent.ACTION_CANCEL) {
+                edgeSwipeCandidate = false;
+            }
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (lockOverlay != null) {
+            moveTaskToBack(true);
+            return;
+        }
+        if (drawerOpen) {
+            closeDrawer();
+            return;
+        }
+        if (browserVisible && currentSession != null
+                && currentSession.engine.canGoBack()) {
+            currentSession.engine.goBack();
+            return;
+        }
+        if (!onProfileList) {
+            showProfiles();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+            // Aplikasi di latar + memori ketat: sisakan sesi aktif saja.
+            cancelPrewarm();
+            evictDownTo(currentSession, 1);
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            cancelPrewarm();
+            evictDownTo(currentSession, Math.min(2, warmLimit()));
+        } else if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            // UI tersembunyi saja bukan krisis memori: cukup jeda semua
+            // sesi, jangan kosongkan cache hangat.
+            cancelPrewarm();
+            for (Session session : sessions.values()) {
+                if (session != null && session.engine != null) {
+                    session.engine.pause();
+                }
+            }
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            // RAM ketat saat berjalan: simpan semua sesi tidak aktif
+            // sebagai state dingin, sisakan sesi aktif saja agar
+            // aplikasi tidak dibunuh sistem.
+            cancelPrewarm();
+            evictDownTo(currentSession, 1);
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            cancelPrewarm();
+            evictDownTo(currentSession, Math.max(2, warmLimit() - 1));
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            cancelPrewarm();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        cancelPrewarm();
+        if (networkCallback != null) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager)
+                        getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    cm.unregisterNetworkCallback(networkCallback);
+                }
+            } catch (Throwable ignored) {
+            }
+            networkCallback = null;
+        }
+        for (Session session : sessions.values()) {
+            try {
+                session.engine.destroy();
+            } catch (Throwable ignored) {
+            }
+        }
+        sessions.clear();
+        currentSession = null;
+        super.onDestroy();
+    }
+}
