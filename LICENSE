@@ -1,0 +1,19 @@
+Multi Muse — Proprietary License
+
+Copyright (c) 2026 Jawaadalah. All rights reserved.
+
+The source code in this repository is published for viewing and for
+personal, non-commercial building and use only. No part of this
+software may be copied, redistributed, sublicensed, sold, or used
+commercially without prior written permission from the copyright
+holder.
+
+The APK published in Releases may be downloaded and installed for
+personal use.
+
+This software is provided "as is", without warranty of any kind.
+Multi Muse is an unofficial, independent project. It is not
+affiliated with, endorsed by, or sponsored by Meta or Anthropic.
+
+Third-party component: AndroidX WebKit (libs/webkit-1.12.1-classes.jar)
+is licensed under the Apache License 2.0.
