@@ -1,0 +1,1325 @@
+package app.pralume.vault.web;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.net.http.SslError;
+import android.os.Build;
+import android.os.Message;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
+import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.SafeBrowsingResponse;
+import android.webkit.SslErrorHandler;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import androidx.webkit.ProfileStore;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
+import app.pralume.vault.data.Profile;
+import app.pralume.vault.data.SettingsStore;
+
+/**
+ * Mesin WebView satu profil Multi Muse.
+ *
+ * Isolasi sesi memakai AndroidX WebKit Multi-Profile: profil WebView
+ * dipasang SEBELUM navigasi apa pun dan cookie pihak ketiga dimatikan lewat
+ * CookieManager profil itu. Bila perangkat tidak mendukung multi-profil
+ * atau pemasangan gagal, isIsolated() false (fail-closed, mode satu profil
+ * berlabel jelas oleh koordinator) -- tidak pernah berpura-pura terisolasi
+ * dengan trik cookie manual.
+ *
+ * Batas keras: tanpa jembatan JavaScript, User-Agent bawaan apa adanya,
+ * tanpa proxy/spoofing/fingerprint, error TLS selalu cancel, izin
+ * kamera/mikrofon/geolokasi selalu ditolak.
+ */
+public final class BrowserEngine {
+
+    public interface Listener {
+        void onProgress(int percent);
+
+        void onTitle(String title);
+
+        void onExternalUrl(String url);
+
+        void onError(String msg);
+
+        void onDownload(String url, String contentDisposition, String mimeType,
+                        String userAgent, String suggestedName);
+
+        void onShowFileChooser(ValueCallback<Uri[]> callback, String[] acceptTypes,
+                               boolean multiple);
+
+        /** Renderer utama mati/dibunuh sistem (mis. sesi latar di-waive). */
+        void onRendererGone();
+
+        void onPageStarted(String url);
+
+        void onPageFinished(String url, String title);
+
+        /** Kegagalan muat frame utama (offline, DNS, TLS, Safe Browsing). */
+        void onPageError(String url, String message);
+
+        void onFindResult(int activeMatch, int totalMatches);
+    }
+
+    private static final String HOME_URL = "https://muse.ai";
+
+    private final Context context;
+    private final Profile profile;
+    private final SettingsStore settings;
+    private final Listener listener;
+    private final FrameLayout root;
+
+    private WebView webView;
+    private WebView popup;
+    /** WebView sumber unduhan terakhir (blob hanya hidup di konteksnya). */
+    private WebView lastDownloadView;
+    private CookieManager profileCookieManager;
+    private boolean isolated;
+    private boolean lastBuildIsolated;
+    private boolean destroyed;
+    private int textZoom = 100;
+
+    public BrowserEngine(Context ctx, Profile profile, SettingsStore settings,
+                         Listener listener) {
+        this.context = ctx;
+        this.profile = profile;
+        this.settings = settings;
+        this.listener = listener;
+        this.root = new FrameLayout(ctx);
+        try {
+            WebView.setWebContentsDebuggingEnabled(false);
+        } catch (Throwable ignored) {
+        }
+        try {
+            this.webView = buildWebView(false);
+        } catch (Throwable t) {
+            // WebView provider nonaktif/bermasalah: tampilkan pesan di layar,
+            // jangan force close seluruh aplikasi.
+            this.webView = null;
+            lastBuildIsolated = false;
+            android.widget.TextView placeholder = new android.widget.TextView(ctx);
+            placeholder.setText("WebView tidak bisa dibuat di perangkat ini. "
+                    + "Perbarui / aktifkan Android System WebView atau Chrome, "
+                    + "lalu buka ulang profil ini.\n("
+                    + t.getClass().getSimpleName() + ")");
+            placeholder.setTextSize(16);
+            placeholder.setPadding(48, 48, 48, 48);
+            root.addView(placeholder, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        this.isolated = lastBuildIsolated;
+        if (webView != null) {
+            root.addView(webView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+    }
+
+    /** FrameLayout berisi WebView utama (+ overlay popup di atasnya bila ada). */
+    public View view() {
+        return root;
+    }
+
+    /** True hanya bila profil WebView terpisah benar-benar terpasang. */
+    public boolean isIsolated() {
+        return isolated;
+    }
+
+    /** URL halaman utama saat ini (untuk pemulihan sesi dingin). */
+    public String currentUrl() {
+        try {
+            return webView == null ? null : webView.getUrl();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Cookie sesi profil ini untuk satu URL, sesaat untuk unduhan yang
+     * diminta user. Nilai ini tidak disimpan, ditampilkan, atau dicatat
+     * aplikasi; CookieManager sendiri yang menentukan cookie mana yang
+     * berhak dikirim ke host URL tersebut.
+     */
+    public String cookieForUrl(String url) {
+        if (url == null) {
+            return null;
+        }
+        try {
+            CookieManager cookies = profileCookieManager != null
+                    ? profileCookieManager : CookieManager.getInstance();
+            return cookies.getCookie(url);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Callback membaca berkas blob: dari halaman, per potongan. */
+    public interface BlobCallback {
+        /** Nama asli berkas dari halaman (atribut download/File.name). */
+        default void onMeta(String suggestedName, String mimeType, long total) {
+        }
+
+        void onChunk(byte[] chunk, long done, long total, String mimeType);
+
+        void onDone(long total, String mimeType);
+
+        void onError(String msg);
+    }
+
+    private static final long MAX_BLOB_BYTES = 100L * 1024L * 1024L;
+    private static final int BLOB_CHUNK = 256 * 1024;
+
+    /**
+     * Baca blob: yang baru saja diklik user untuk diunduh. Berkas blob
+     * hanya ada di memori halaman, jadi dibaca dari konteks halaman itu
+     * sendiri per potongan 256 KB lewat evaluateJavascript satu arah
+     * (tanpa jembatan JavaScript permanen). Hanya blob dari host
+     * internal muse.ai / auth Meta yang diterima.
+     */
+    public void readBlob(String blobUrl, BlobCallback cb) {
+        if (cb == null) {
+            return;
+        }
+        WebView view = lastDownloadView != null ? lastDownloadView : webView;
+        if (destroyed || view == null || blobUrl == null
+                || !isInternalBlobUrl(blobUrl)) {
+            cb.onError("Unduhan blob dari halaman ini tidak bisa dibaca. "
+                    + "Muat ulang halaman lalu coba lagi.");
+            return;
+        }
+        String key = "__mmb" + System.nanoTime();
+        android.os.Handler handler =
+                new android.os.Handler(android.os.Looper.getMainLooper());
+        // Akar bug v2.8.0/2.8.1: halaman membuat blob URL, memicu
+        // unduhan, lalu segera revokeObjectURL, sehingga fetch(blobUrl)
+        // sesudahnya selalu gagal. Hook di bawah menangkap objek Blob
+        // saat createObjectURL, jadi baca dari tangkapan itu dulu;
+        // fetch hanya cadangan untuk blob yang lolos dari hook.
+        String quoted = org.json.JSONObject.quote(blobUrl);
+        String start = "(function(){window." + key + "='WAIT';"
+                + "var captured=(window.__mmBlobs&&window.__mmBlobs["
+                + quoted + "])||null;"
+                + "var suggested=(window.__mmDownloadNames"
+                + "&&window.__mmDownloadNames[" + quoted + "])||'';"
+                + "if(!suggested&&Date.now()"
+                + "-(window.__mmLastDownloadAt||0)<15000){"
+                + "suggested=window.__mmLastDownloadName||'';}"
+                + "var p=captured?Promise.resolve(captured)"
+                + ":fetch(" + quoted + ").then(function(r){return r.blob();});"
+                + "p.then(function(b){window." + key + "b=b;"
+                + "if(!suggested&&b.name){suggested=b.name;}"
+                + "window." + key + "='OK|'+b.size+'|'+(b.type||'')+'|'"
+                + "+encodeURIComponent(suggested||'');})"
+                + ".catch(function(e){window." + key + "='ERR|'+e;});"
+                + "return 'started';})()";
+        try {
+            view.evaluateJavascript(start, null);
+        } catch (Throwable t) {
+            cb.onError("Unduhan blob gagal dimulai.");
+            return;
+        }
+        pollBlobReady(view, key, blobUrl, cb, handler, System.currentTimeMillis());
+    }
+
+    private boolean isInternalBlobUrl(String blobUrl) {
+        String lower = blobUrl.toLowerCase(java.util.Locale.ROOT);
+        if (!lower.startsWith("blob:https://")) {
+            return false;
+        }
+        String inner = blobUrl.substring("blob:".length());
+        return NavigationPolicy.decide(inner, false, true)
+                == NavigationPolicy.Decision.INTERNAL;
+    }
+
+    private String decodeJsString(String value) {
+        if (value == null || "null".equals(value)) {
+            return null;
+        }
+        try {
+            return new org.json.JSONArray("[" + value + "]").getString(0);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void pollBlobReady(WebView view, String key, String blobUrl,
+                               BlobCallback cb,
+                               android.os.Handler handler, long startedAt) {
+        if (destroyed) {
+            cb.onError("Unduhan blob terputus.");
+            return;
+        }
+        if (System.currentTimeMillis() - startedAt > 60000) {
+            cleanupBlob(view, key, blobUrl);
+            cb.onError("Unduhan blob terlalu lama dibaca dari halaman.");
+            return;
+        }
+        try {
+            view.evaluateJavascript("window." + key + "||''", value -> {
+                String state = decodeJsString(value);
+                if (state == null || state.isEmpty() || "WAIT".equals(state)) {
+                    handler.postDelayed(() -> pollBlobReady(
+                            view, key, blobUrl, cb, handler, startedAt), 250);
+                    return;
+                }
+                if (state.startsWith("ERR")) {
+                    cleanupBlob(view, key, blobUrl);
+                    cb.onError("Berkas blob tidak bisa dibaca dari halaman. "
+                            + "Muat ulang halaman lalu coba lagi.");
+                    return;
+                }
+                String[] parts = state.split("\\|", 4);
+                long total = 0;
+                String mime = "";
+                String suggestedName = "";
+                try {
+                    total = Long.parseLong(parts[1]);
+                    mime = parts.length > 2 ? parts[2] : "";
+                    if (parts.length > 3 && !parts[3].isEmpty()) {
+                        suggestedName = java.net.URLDecoder.decode(
+                                parts[3], "UTF-8");
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (total > MAX_BLOB_BYTES) {
+                    cleanupBlob(view, key, blobUrl);
+                    cb.onError("Berkas blob lebih besar dari batas 100 MB.");
+                    return;
+                }
+                try {
+                    cb.onMeta(suggestedName, mime, total);
+                } catch (Throwable ignored) {
+                }
+                readBlobChunk(view, key, blobUrl, cb, handler, 0, total, mime,
+                        System.currentTimeMillis());
+            });
+        } catch (Throwable t) {
+            cb.onError("Unduhan blob terputus.");
+        }
+    }
+
+    private void readBlobChunk(WebView view, String key, String blobUrl,
+                               BlobCallback cb,
+                               android.os.Handler handler, long offset,
+                               long total, String mime, long startedAt) {
+        if (offset >= total) {
+            cleanupBlob(view, key, blobUrl);
+            cb.onDone(total, mime);
+            return;
+        }
+        long end = Math.min(total, offset + BLOB_CHUNK);
+        String script = "(function(){window." + key + "c='WAIT';"
+                + "var s=window." + key + "b.slice(" + offset + "," + end + ");"
+                + "var r=new FileReader();"
+                + "r.onload=function(){window." + key + "c=r.result;};"
+                + "r.onerror=function(){window." + key + "c='ERR';};"
+                + "r.readAsDataURL(s);return 'started';})()";
+        try {
+            view.evaluateJavascript(script, null);
+        } catch (Throwable t) {
+            cleanupBlob(view, key, blobUrl);
+            cb.onError("Unduhan blob terputus.");
+            return;
+        }
+        pollBlobChunk(view, key, blobUrl, cb, handler, offset, end, total,
+                mime, System.currentTimeMillis());
+    }
+
+    private void pollBlobChunk(WebView view, String key, String blobUrl,
+                               BlobCallback cb,
+                               android.os.Handler handler, long offset,
+                               long end, long total, String mime,
+                               long startedAt) {
+        if (destroyed || System.currentTimeMillis() - startedAt > 60000) {
+            cleanupBlob(view, key, blobUrl);
+            cb.onError("Unduhan blob terputus.");
+            return;
+        }
+        try {
+            view.evaluateJavascript("window." + key + "c||''", value -> {
+                String data = decodeJsString(value);
+                if (data == null || data.isEmpty() || "WAIT".equals(data)) {
+                    handler.postDelayed(() -> pollBlobChunk(view, key, blobUrl,
+                            cb, handler, offset, end, total, mime, startedAt), 120);
+                    return;
+                }
+                if ("ERR".equals(data) || !data.startsWith("data:")) {
+                    cleanupBlob(view, key, blobUrl);
+                    cb.onError("Berkas blob tidak bisa dibaca dari halaman.");
+                    return;
+                }
+                int comma = data.indexOf(',');
+                byte[] chunk;
+                try {
+                    chunk = android.util.Base64.decode(
+                            data.substring(comma + 1),
+                            android.util.Base64.DEFAULT);
+                } catch (Throwable t) {
+                    cleanupBlob(view, key, blobUrl);
+                    cb.onError("Berkas blob rusak saat dibaca.");
+                    return;
+                }
+                long done = offset + chunk.length;
+                cb.onChunk(chunk, done, total, mime);
+                readBlobChunk(view, key, blobUrl, cb, handler, end, total,
+                        mime, System.currentTimeMillis());
+            });
+        } catch (Throwable t) {
+            cleanupBlob(view, key, blobUrl);
+            cb.onError("Unduhan blob terputus.");
+        }
+    }
+
+    private void cleanupBlob(WebView view, String key, String blobUrl) {
+        try {
+            view.evaluateJavascript("delete window." + key + ";delete window."
+                    + key + "b;delete window." + key + "c;"
+                    + "if(window.__mmBlobs){delete window.__mmBlobs["
+                    + org.json.JSONObject.quote(blobUrl) + "];}"
+                    + "if(window.__mmDownloadNames){"
+                    + "delete window.__mmDownloadNames["
+                    + org.json.JSONObject.quote(blobUrl) + "];}'ok'", null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Pasang penangkap Blob + nama asli berkas di halaman internal.
+     * Halaman unduhan (termasuk muse.ai) lazimnya: createObjectURL
+     * -> klik tautan download -> revokeObjectURL seketika. Tanpa
+     * tangkapan ini blob sudah mati sebelum aplikasi sempat
+     * membacanya, dan nama aslinya (atribut download anchor /
+     * File.name) tidak pernah sampai ke DownloadListener sehingga
+     * berkas tersimpan generik "unduhan" tanpa ekstensi. Hook hanya
+     * menyimpan referensi 4 Blob terakhir (maks 100 MB per berkas)
+     * dan nama unduhan terakhir di memori halaman itu sendiri; tidak
+     * ada jembatan JavaScript, tidak ada data yang dikirim ke mana
+     * pun sampai user benar-benar menekan unduh.
+     */
+    private void injectBlobHook(WebView view) {
+        if (view == null || destroyed) {
+            return;
+        }
+        String url = null;
+        try {
+            url = view.getUrl();
+        } catch (Throwable ignored) {
+        }
+        if (url == null || NavigationPolicy.decide(url, false, true)
+                != NavigationPolicy.Decision.INTERNAL) {
+            return;
+        }
+        String script = "(function(){"
+                + "if(window.__mmHookVersion>=2){return 'already';}"
+                + "window.__mmHookVersion=2;window.__mmHookInstalled=true;"
+                + "window.__mmBlobs=window.__mmBlobs||{};"
+                + "window.__mmBlobKeys=window.__mmBlobKeys||[];"
+                + "window.__mmDownloadNames=window.__mmDownloadNames||{};"
+                + "window.__mmLastDownloadName=window.__mmLastDownloadName||'';"
+                + "window.__mmLastDownloadAt=window.__mmLastDownloadAt||0;"
+                + "function remember(href,name){try{if(!href||!name)return;"
+                + "name=String(name).trim();if(!name)return;"
+                + "window.__mmDownloadNames[href]=name;"
+                + "if(/^(blob|data):/i.test(href)){"
+                + "window.__mmLastDownloadName=name;"
+                + "window.__mmLastDownloadAt=Date.now();}"
+                + "var keys=Object.keys(window.__mmDownloadNames);"
+                + "while(keys.length>24){"
+                + "delete window.__mmDownloadNames[keys.shift()];}"
+                + "}catch(e){}}"
+                + "function anchorName(a){try{if(!a)return '';"
+                + "var n=a.getAttribute?a.getAttribute('download'):null;"
+                + "if(n&&String(n).trim())return String(n).trim();"
+                + "n=a.title||(a.getAttribute?a.getAttribute('aria-label'):'')"
+                + "||'';n=String(n).trim();"
+                + "return /\\.[A-Za-z0-9]{1,12}(\\s|$|\\u00B7|\\()/.test(n)"
+                + "?n:'';}catch(e){return '';}}"
+                + "var origCreate=URL.createObjectURL.bind(URL);"
+                + "URL.createObjectURL=function(obj){"
+                + "var u=origCreate(obj);"
+                + "try{if(obj instanceof Blob&&obj.size>0"
+                + "&&obj.size<=104857600){"
+                + "window.__mmBlobs[u]=obj;"
+                + "window.__mmBlobKeys.push(u);"
+                + "if(obj.name){remember(u,obj.name);}"
+                + "while(window.__mmBlobKeys.length>4){"
+                + "var old=window.__mmBlobKeys.shift();"
+                + "delete window.__mmBlobs[old];"
+                + "delete window.__mmDownloadNames[old];}"
+                + "}}catch(e){}"
+                + "return u;};"
+                + "try{var origAnchorClick=HTMLAnchorElement.prototype.click;"
+                + "HTMLAnchorElement.prototype.click=function(){"
+                + "remember(this.href,anchorName(this));"
+                + "return origAnchorClick.apply(this,arguments);};}catch(e){}"
+                + "try{document.addEventListener('click',function(e){try{"
+                + "var t=e.target;"
+                + "var a=t&&t.closest?t.closest('a[href]'):null;"
+                + "if(a){remember(a.href,anchorName(a));return;}"
+                + "var el=t&&t.closest"
+                + "?t.closest('button,[role=\"button\"]'):null;"
+                + "if(el){var label=el.getAttribute('aria-label')"
+                + "||el.title||el.textContent||'';"
+                + "label=String(label).trim();"
+                + "if(/\\.[A-Za-z0-9]{1,12}(\\s|$|\\u00B7|\\()/.test(label)){"
+                + "window.__mmLastDownloadName=label.slice(0,300);"
+                + "window.__mmLastDownloadAt=Date.now();}}"
+                + "}catch(err){}},true);}catch(e){}"
+                + "return 'installed';})()";
+        try {
+            view.evaluateJavascript(script, null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Simpan riwayat/form WebView ke Bundle agar sesi yang dikeluarkan
+     * dari cache hangat bisa dipulihkan cepat tanpa WebView tetap hidup.
+     * Cookie/sesi login tetap tersimpan di profil WebView perangkat.
+     */
+    public boolean saveState(android.os.Bundle out) {
+        if (destroyed || webView == null || out == null) {
+            return false;
+        }
+        try {
+            return webView.saveState(out) != null;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public boolean restoreState(android.os.Bundle state) {
+        if (destroyed || state == null) {
+            return false;
+        }
+        try {
+            ensureMainWebView();
+            return webView != null && webView.restoreState(state) != null;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Muat URL terakhir bila masih internal, selain itu halaman utama. */
+    public void loadUrlOrHome(String url) {
+        if (destroyed) {
+            return;
+        }
+        try {
+            ensureMainWebView();
+            if (webView == null) {
+                return;
+            }
+            NavigationPolicy.Decision decision = NavigationPolicy.decide(
+                    url, settings != null && settings.metaLoginAllowed(), true);
+            webView.loadUrl(decision == NavigationPolicy.Decision.INTERNAL
+                    && url != null ? url : HOME_URL);
+        } catch (Throwable t) {
+            reportError("Halaman gagal dimuat: " + t.getClass().getSimpleName());
+        }
+    }
+
+    public void loadHome() {
+        if (destroyed) {
+            return;
+        }
+        try {
+            ensureMainWebView();
+            if (webView != null) {
+                webView.loadUrl(HOME_URL);
+            }
+        } catch (Throwable t) {
+            reportError("Halaman gagal dimuat: " + t.getClass().getSimpleName());
+        }
+    }
+
+    public void reload() {
+        if (destroyed) {
+            return;
+        }
+        try {
+            if (popup != null) {
+                popup.reload();
+            } else if (webView != null) {
+                webView.reload();
+            } else {
+                // WebView utama hancur karena renderer crash; muat ulang atas
+                // tindakan eksplisit user dengan profil yang sama.
+                loadHome();
+            }
+        } catch (Throwable t) {
+            reportError("Muat ulang gagal: " + t.getClass().getSimpleName());
+        }
+    }
+
+    /** Popup dulu, lalu WebView utama. */
+    public boolean canGoBack() {
+        try {
+            if (popup != null) {
+                return true;
+            }
+            return webView != null && webView.canGoBack();
+        } catch (Throwable t) {
+            // WebView yang sudah dihancurkan melempar IllegalStateException.
+            return popup != null;
+        }
+    }
+
+    public void goBack() {
+        try {
+            if (popup != null) {
+                if (popup.canGoBack()) {
+                    popup.goBack();
+                } else {
+                    closePopup();
+                }
+            } else if (webView != null && webView.canGoBack()) {
+                webView.goBack();
+            }
+        } catch (Throwable t) {
+            if (popup != null) {
+                closePopup();
+            }
+        }
+    }
+
+    /** Zoom teks 80-150 persen, diterapkan ke WebView utama + popup. */
+    public void setTextZoom(int percent) {
+        textZoom = Math.max(80, Math.min(150, percent));
+        applyTextZoom(webView);
+        applyTextZoom(popup);
+    }
+
+    private void applyTextZoom(WebView wv) {
+        if (wv == null) {
+            return;
+        }
+        try {
+            wv.getSettings().setTextZoom(textZoom);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Cari teks di halaman; hasil lewat Listener.onFindResult. */
+    public void findAll(String query) {
+        if (destroyed || webView == null) {
+            return;
+        }
+        try {
+            if (query == null || query.trim().isEmpty()) {
+                webView.clearMatches();
+                if (listener != null) {
+                    listener.onFindResult(0, 0);
+                }
+                return;
+            }
+            webView.findAllAsync(query);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void findNext(boolean forward) {
+        if (destroyed || webView == null) {
+            return;
+        }
+        try {
+            webView.findNext(forward);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void clearFind() {
+        if (webView == null) {
+            return;
+        }
+        try {
+            webView.clearMatches();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Riwayat sesi ini dari back-forward list WebView: pasangan
+     * {judul, url}, terbaru di akhir. Hanya di memori sesi.
+     */
+    public java.util.List<String[]> history() {
+        java.util.List<String[]> result = new java.util.ArrayList<>();
+        if (destroyed || webView == null) {
+            return result;
+        }
+        try {
+            android.webkit.WebBackForwardList list = webView.copyBackForwardList();
+            if (list == null) {
+                return result;
+            }
+            for (int i = 0; i < list.getSize(); i++) {
+                android.webkit.WebHistoryItem item = list.getItemAtIndex(i);
+                if (item == null || item.getUrl() == null) {
+                    continue;
+                }
+                String title = item.getTitle();
+                result.add(new String[]{
+                        title == null || title.trim().isEmpty()
+                                ? item.getUrl() : title,
+                        item.getUrl()});
+            }
+        } catch (Throwable ignored) {
+        }
+        return result;
+    }
+
+    public void clearHistory() {
+        if (webView == null) {
+            return;
+        }
+        try {
+            webView.clearHistory();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Jeda sesi tidak aktif tanpa menghancurkan halaman/riwayatnya.
+     * Timer/animasi WebView berhenti, raster di luar layar dimatikan,
+     * dan prioritas renderer di-waive agar Android boleh membunuhnya
+     * saat RAM ketat (sesi dipulihkan saat dibuka lagi). Inilah yang
+     * membuat banyak profil tetap irit baterai: yang berjalan hanya
+     * sesi aktif.
+     */
+    public void pause() {
+        if (destroyed) {
+            return;
+        }
+        pauseOne(popup);
+        pauseOne(webView);
+    }
+
+    private void pauseOne(WebView wv) {
+        if (wv == null) {
+            return;
+        }
+        try {
+            wv.getSettings().setOffscreenPreRaster(false);
+        } catch (Throwable ignored) {
+        }
+        try {
+            wv.onPause();
+        } catch (Throwable ignored) {
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                wv.setRendererPriorityPolicy(
+                        WebView.RENDERER_PRIORITY_WAIVED, false);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** Lanjutkan sesi yang kembali ditampilkan; tidak memuat ulang halaman. */
+    public void resume() {
+        if (destroyed) {
+            return;
+        }
+        resumeOne(webView);
+        resumeOne(popup);
+    }
+
+    private void resumeOne(WebView wv) {
+        if (wv == null) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                wv.setRendererPriorityPolicy(
+                        WebView.RENDERER_PRIORITY_IMPORTANT, true);
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            wv.getSettings().setOffscreenPreRaster(true);
+        } catch (Throwable ignored) {
+        }
+        try {
+            wv.onResume();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public boolean isDestroyed() {
+        return destroyed;
+    }
+
+    /** Best-effort, tidak pernah crash. */
+    public void destroy() {
+        destroyed = true;
+        closePopup();
+        destroyWebView(webView);
+        webView = null;
+        try {
+            root.removeAllViews();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean multiProfileSupported() {
+        try {
+            return WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Hapus profil WebView milik profil aplikasi ini. Best-effort. */
+    public static void deleteWebViewProfile(String profileId) {
+        if (profileId == null || !multiProfileSupported()) {
+            return;
+        }
+        try {
+            String name = "p_" + profileId.replace("-", "");
+            ProfileStore.getInstance().deleteProfile(name);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ---------- pembangunan WebView ----------
+
+    private void ensureMainWebView() {
+        if (webView != null || destroyed) {
+            return;
+        }
+        try {
+            webView = buildWebView(false);
+        } catch (Throwable t) {
+            webView = null;
+            lastBuildIsolated = false;
+            isolated = false;
+            reportError("WebView tidak bisa dibuat: "
+                    + t.getClass().getSimpleName());
+            return;
+        }
+        isolated = lastBuildIsolated;
+        root.addView(webView, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (popup != null) {
+            popup.bringToFront();
+        }
+    }
+
+    /**
+     * Buat WebView, pasang profil SEBELUM navigasi apa pun, lalu hardening.
+     * Hasil isolasi pembangunan terakhir ada di lastBuildIsolated.
+     */
+    private WebView buildWebView(boolean isPopup) {
+        WebView wv = new WebView(context);
+        lastBuildIsolated = false;
+
+        if (multiProfileSupported()) {
+            try {
+                String name = profile.webViewProfileName();
+                androidx.webkit.Profile webProfile =
+                        ProfileStore.getInstance().getOrCreateProfile(name);
+                WebViewCompat.setProfile(wv, name);
+                CookieManager cookies = webProfile.getCookieManager();
+                profileCookieManager = cookies;
+                cookies.setAcceptCookie(true);
+                cookies.setAcceptThirdPartyCookies(wv, false);
+                lastBuildIsolated = true;
+            } catch (Throwable t) {
+                // Fail-closed: jangan klaim terisolasi bila pemasangan gagal.
+                lastBuildIsolated = false;
+            }
+        } else {
+            // Mode satu profil: cookie pihak ketiga tetap dimatikan lewat
+            // CookieManager bawaan, tetapi isIsolated tetap false.
+            try {
+                CookieManager cookies = CookieManager.getInstance();
+                profileCookieManager = cookies;
+                cookies.setAcceptCookie(true);
+                cookies.setAcceptThirdPartyCookies(wv, false);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        try {
+            applyHardening(wv);
+        } catch (Throwable ignored) {
+            // Sebagian pengaturan gagal di WebView lama: lanjut dengan
+            // pengaturan yang berhasil, kebijakan navigasi tetap menjaga.
+        }
+        applyTextZoom(wv);
+        if (!isPopup) {
+            try {
+                wv.setFindListener((activeMatchOrdinal, numberOfMatches,
+                                    isDoneCounting) -> {
+                    if (listener != null && isDoneCounting) {
+                        try {
+                            listener.onFindResult(
+                                    numberOfMatches == 0 ? 0 : activeMatchOrdinal + 1,
+                                    numberOfMatches);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+        }
+        wv.setWebViewClient(new EngineWebViewClient());
+        wv.setWebChromeClient(new EngineChromeClient(isPopup));
+        wv.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            lastDownloadView = wv;
+            dispatchDownload(wv, url, contentDisposition, mimeType, userAgent);
+        });
+        return wv;
+    }
+
+    /**
+     * Teruskan unduhan ke koordinator beserta nama asli berkas dari
+     * hook halaman (atribut download anchor / File.name / label
+     * tombol). DownloadListener Android tidak membawa nama itu untuk
+     * blob/data, jadi ditanyakan ke konteks halaman; bila halaman
+     * tidak menjawab dalam 700 ms, unduhan tetap jalan tanpa nama
+     * saran (nama dari Content-Disposition/URL/isi berkas).
+     */
+    private void dispatchDownload(WebView wv, String url,
+                                  String contentDisposition, String mimeType,
+                                  String userAgent) {
+        if (listener == null) {
+            return;
+        }
+        final java.util.concurrent.atomic.AtomicBoolean sent =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.function.Consumer<String> send = suggestedName -> {
+            if (sent.compareAndSet(false, true) && listener != null) {
+                try {
+                    listener.onDownload(url, contentDisposition, mimeType,
+                            userAgent, suggestedName);
+                } catch (Throwable ignored) {
+                }
+            }
+        };
+        String quoted = org.json.JSONObject.quote(url == null ? "" : url);
+        String script = "(function(){try{"
+                + "var m=window.__mmDownloadNames||{};"
+                + "var n=m[" + quoted + "]||'';"
+                + "if(!n&&/^(blob|data):/i.test(" + quoted + ")"
+                + "&&Date.now()-(window.__mmLastDownloadAt||0)<15000){"
+                + "n=window.__mmLastDownloadName||'';}"
+                + "return n;}catch(e){return '';}})()";
+        try {
+            wv.evaluateJavascript(script,
+                    value -> send.accept(decodeJsString(value)));
+        } catch (Throwable t) {
+            send.accept(null);
+            return;
+        }
+        new android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed(() -> send.accept(null), 700);
+    }
+
+    private void applyHardening(WebView wv) {
+        WebSettings s = wv.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setAllowFileAccessFromFileURLs(false);
+        s.setAllowUniversalAccessFromFileURLs(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        if (Build.VERSION.SDK_INT >= 27) {
+            s.setSafeBrowsingEnabled(true);
+        }
+        s.setGeolocationEnabled(false);
+        s.setSaveFormData(false);
+        // User-Agent bawaan dipakai apa adanya: jangan diubah.
+        // Tanpa jembatan JavaScript ke halaman.
+        s.setSupportMultipleWindows(true);
+        // Popup autentikasi sering dibuka sesudah proses async; kebijakan
+        // navigasi yang sama tetap menjaga WebView anak.
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        s.setMediaPlaybackRequiresUserGesture(true);
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(true);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setOffscreenPreRaster(true);
+
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        wv.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        if (Build.VERSION.SDK_INT >= 26) {
+            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        }
+    }
+
+    private void closePopup() {
+        WebView p = popup;
+        popup = null;
+        if (p != null) {
+            try {
+                root.removeView(p);
+            } catch (Throwable ignored) {
+            }
+            destroyWebView(p);
+        }
+    }
+
+    private void destroyWebView(WebView wv) {
+        if (wv == null) {
+            return;
+        }
+        try {
+            wv.stopLoading();
+        } catch (Throwable ignored) {
+        }
+        try {
+            wv.setWebChromeClient(null);
+        } catch (Throwable ignored) {
+        }
+        try {
+            wv.setWebViewClient(null);
+        } catch (Throwable ignored) {
+        }
+        try {
+            ViewGroup parent = (ViewGroup) wv.getParent();
+            if (parent != null) {
+                parent.removeView(wv);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            wv.destroy();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void reportError(String msg) {
+        if (listener != null && !destroyed) {
+            try {
+                listener.onError(msg);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    // ---------- WebViewClient ----------
+
+    private final class EngineWebViewClient extends WebViewClient {
+
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            String url = request.getUrl() == null ? null : request.getUrl().toString();
+            boolean mainFrame = request.isForMainFrame();
+            NavigationPolicy.Decision decision = NavigationPolicy.decide(
+                    url, settings != null && settings.metaLoginAllowed(), mainFrame);
+            switch (decision) {
+                case INTERNAL:
+                    return false;
+                case EXTERNAL_CONFIRM:
+                    if (listener != null && url != null) {
+                        try {
+                            listener.onExternalUrl(url);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    return true;
+                case BLOCK:
+                default:
+                    if (mainFrame && isDangerousScheme(url)) {
+                        reportError("Tautan diblokir demi keamanan.");
+                    }
+                    return true;
+            }
+        }
+
+        @Override
+        public void onPageStarted(WebView view, String url, Bitmap favicon) {
+            super.onPageStarted(view, url, favicon);
+            // shouldOverrideUrlLoading tidak selalu dipanggil untuk redirect
+            // server (302). Periksa lagi di sini agar rantai redirect ke host
+            // luar tidak lolos diam-diam ke dalam profil (fail-closed).
+            NavigationPolicy.Decision decision = NavigationPolicy.decide(
+                    url, settings != null && settings.metaLoginAllowed(), true);
+            if (decision == NavigationPolicy.Decision.EXTERNAL_CONFIRM) {
+                try {
+                    view.stopLoading();
+                } catch (Throwable ignored) {
+                }
+                if (view == popup) {
+                    // Jangan tinggalkan overlay popup kosong menutupi induk.
+                    // Ditunda keluar dari callback: menghancurkan WebView di
+                    // dalam callback-nya sendiri bisa memicu crash native.
+                    root.post(() -> closePopup());
+                }
+                if (listener != null && url != null) {
+                    try {
+                        listener.onExternalUrl(url);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return;
+            }
+            if (decision == NavigationPolicy.Decision.BLOCK
+                    && url != null && !url.toLowerCase(java.util.Locale.ROOT)
+                            .startsWith("about:blank")) {
+                try {
+                    view.stopLoading();
+                } catch (Throwable ignored) {
+                }
+                if (view == popup) {
+                    root.post(() -> closePopup());
+                }
+                return;
+            }
+            if (settings != null) {
+                String host = NavigationPolicy.hostOf(url);
+                if (host != null) {
+                    // SettingsStore sendiri yang memeriksa sakelar log;
+                    // hanya host bersih yang dicatat, tidak pernah URL penuh.
+                    settings.addDomain(host);
+                }
+            }
+            if (view == webView && listener != null) {
+                try {
+                    listener.onPageStarted(url);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            super.onPageFinished(view, url);
+            injectBlobHook(view);
+            if (view == webView && listener != null) {
+                try {
+                    listener.onPageFinished(url, view.getTitle());
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        @Override
+        public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+            // Selalu cancel, tidak pernah proceed.
+            if (handler != null) {
+                handler.cancel();
+            }
+            if (listener != null && view == webView) {
+                try {
+                    listener.onPageError(currentUrl(),
+                            "Sertifikat TLS tidak valid, halaman diblokir.");
+                } catch (Throwable ignored) {
+                }
+            } else {
+                reportError("Sertifikat TLS tidak valid, halaman diblokir.");
+            }
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request,
+                                    WebResourceError error) {
+            super.onReceivedError(view, request, error);
+            if (request != null && request.isForMainFrame()) {
+                // -3 = ERROR_ABORTED: hasil stopLoading kita sendiri saat
+                // memblokir redirect, bukan kegagalan yang perlu dilaporkan.
+                if (error != null && error.getErrorCode() == -3) {
+                    return;
+                }
+                CharSequence desc = error == null ? null : error.getDescription();
+                String message = "Gagal memuat halaman"
+                        + (desc == null ? "." : ": " + desc);
+                if (listener != null && view == webView) {
+                    try {
+                        String failing = request.getUrl() == null
+                                ? currentUrl() : request.getUrl().toString();
+                        listener.onPageError(failing, message);
+                    } catch (Throwable ignored) {
+                        reportError(message);
+                    }
+                } else {
+                    reportError(message);
+                }
+            }
+        }
+
+        @Override
+        public void onSafeBrowsingHit(WebView view, WebResourceRequest request,
+                                      int threatType, SafeBrowsingResponse callback) {
+            if (Build.VERSION.SDK_INT >= 27 && callback != null) {
+                callback.backToSafety(true);
+            }
+            if (listener != null && view == webView) {
+                try {
+                    listener.onPageError(currentUrl(),
+                            "Halaman berbahaya diblokir Safe Browsing.");
+                } catch (Throwable ignored) {
+                }
+            } else {
+                reportError("Halaman berbahaya diblokir Safe Browsing.");
+            }
+        }
+
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            // API 26+; di perangkat lebih lama callback ini tidak dipanggil.
+            boolean wasPopup = (view == popup);
+            if (wasPopup) {
+                popup = null;
+                root.post(() -> destroyWebView(view));
+            } else if (view == webView) {
+                webView = null;
+                root.post(() -> destroyWebView(view));
+            } else {
+                root.post(() -> destroyWebView(view));
+            }
+            if (!wasPopup && listener != null) {
+                try {
+                    listener.onRendererGone();
+                } catch (Throwable ignored) {
+                }
+            }
+            reportError("Proses render WebView berhenti. Ketuk Muat ulang"
+                    + " atau buka ulang profil ini.");
+            return true;
+        }
+
+        private boolean isDangerousScheme(String url) {
+            if (url == null) {
+                return false;
+            }
+            int colon = url.indexOf(':');
+            if (colon <= 0) {
+                return false;
+            }
+            String scheme = url.substring(0, colon).toLowerCase(java.util.Locale.ROOT);
+            return scheme.equals("javascript") || scheme.equals("file")
+                    || scheme.equals("data") || scheme.equals("content")
+                    || scheme.equals("intent") || scheme.equals("blob");
+        }
+    }
+
+    // ---------- WebChromeClient ----------
+
+    private final class EngineChromeClient extends WebChromeClient {
+
+        private final boolean isPopup;
+
+        EngineChromeClient(boolean isPopup) {
+            this.isPopup = isPopup;
+        }
+
+        @Override
+        public void onProgressChanged(WebView view, int newProgress) {
+            super.onProgressChanged(view, newProgress);
+            if (listener != null) {
+                try {
+                    listener.onProgress(newProgress);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        @Override
+        public void onReceivedTitle(WebView view, String title) {
+            super.onReceivedTitle(view, title);
+            if (listener != null && !isPopup) {
+                try {
+                    listener.onTitle(title == null ? "" : title);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        @Override
+        public void onPermissionRequest(PermissionRequest request) {
+            // Kamera/mikrofon/media selalu ditolak.
+            if (request != null) {
+                request.deny();
+            }
+        }
+
+        @Override
+        public void onGeolocationPermissionsShowPrompt(
+                String origin, GeolocationPermissions.Callback callback) {
+            if (callback != null) {
+                callback.invoke(origin, false, false);
+            }
+        }
+
+        @Override
+        public boolean onShowFileChooser(WebView view,
+                                         ValueCallback<Uri[]> filePathCallback,
+                                         FileChooserParams fileChooserParams) {
+            if (listener == null) {
+                return false;
+            }
+            String[] acceptTypes = fileChooserParams == null
+                    ? new String[0] : fileChooserParams.getAcceptTypes();
+            boolean multiple = fileChooserParams != null
+                    && fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+            try {
+                listener.onShowFileChooser(filePathCallback, acceptTypes, multiple);
+                return true;
+            } catch (Throwable t) {
+                try {
+                    filePathCallback.onReceiveValue(null);
+                } catch (Throwable ignored) {
+                }
+                return true;
+            }
+        }
+
+        @Override
+        public boolean onCreateWindow(WebView view, boolean isDialog,
+                                      boolean isUserGesture, Message resultMsg) {
+            if (destroyed || resultMsg == null
+                    || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
+                return false;
+            }
+            closePopup();
+            WebView child;
+            try {
+                child = buildWebView(true);
+            } catch (Throwable t) {
+                reportError("Popup tidak bisa dibuka: "
+                        + t.getClass().getSimpleName());
+                return false;
+            }
+            if (multiProfileSupported() && !lastBuildIsolated) {
+                // Anak popup wajib profil + hardening yang sama; gagal
+                // memasang profil berarti popup tidak dibuka sama sekali.
+                destroyWebView(child);
+                reportError("Popup login tidak dibuka karena profil terisolasi"
+                        + " gagal dipasang.");
+                return false;
+            }
+            popup = child;
+            root.addView(child, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            child.bringToFront();
+            WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+            transport.setWebView(child);
+            resultMsg.sendToTarget();
+            return true;
+        }
+
+        @Override
+        public void onCloseWindow(WebView view) {
+            if (view == popup) {
+                closePopup();
+            }
+        }
+    }
+}
