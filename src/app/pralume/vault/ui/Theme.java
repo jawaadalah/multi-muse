@@ -290,6 +290,40 @@ public final class Theme {
             0xFF0EA5E9, 0xFF84CC16};
 
     /** Warna avatar menurut urutan buat profil: unik sampai 10 profil. */
+    /**
+     * Cache foto profil terdekode (maks 16): drawer/daftar profil
+     * dibangun ulang tiap dibuka dan tidak boleh mendekode JPEG yang
+     * sama berulang kali di utas utama. Kunci menyertakan waktu ubah
+     * + ukuran berkas, jadi foto baru otomatis menggantikan cache lama.
+     */
+    private static final android.util.LruCache<String, android.graphics.Bitmap>
+            AVATAR_CACHE = new android.util.LruCache<>(16);
+
+    public static android.graphics.Bitmap cachedAvatar(java.io.File file) {
+        if (file == null) {
+            return null;
+        }
+        try {
+            if (!file.isFile()) {
+                return null;
+            }
+            String key = file.getAbsolutePath() + "|" + file.lastModified()
+                    + "|" + file.length();
+            android.graphics.Bitmap cached = AVATAR_CACHE.get(key);
+            if (cached != null && !cached.isRecycled()) {
+                return cached;
+            }
+            android.graphics.Bitmap decoded =
+                    android.graphics.BitmapFactory.decodeFile(file.getPath());
+            if (decoded != null) {
+                AVATAR_CACHE.put(key, decoded);
+            }
+            return decoded;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static int avatarColorForIndex(int index) {
         return AVATAR_COLORS[Math.floorMod(index, AVATAR_COLORS.length)];
     }
@@ -298,6 +332,271 @@ public final class Theme {
     public static int avatarColor(String seed) {
         int h = seed == null ? 0 : seed.hashCode();
         return AVATAR_COLORS[Math.floorMod(h, AVATAR_COLORS.length)];
+    }
+
+    /** Inisial dasar satu nama (belum anti-duplikat). */
+    public static String initialsFor(String label) {
+        String clean = label == null ? "" : label.trim();
+        if (clean.isEmpty()) {
+            return "?";
+        }
+        String[] parts = clean.split("\\s+");
+        if (parts.length > 1 && !parts[1].isEmpty()) {
+            return parts[0].substring(0, 1).toUpperCase(java.util.Locale.ROOT)
+                    + parts[1].substring(0, 1).toUpperCase(java.util.Locale.ROOT);
+        }
+        String first = parts[0];
+        return first.substring(0, 1).toUpperCase(java.util.Locale.ROOT)
+                + (first.length() > 1
+                        ? first.substring(1, 2).toLowerCase(java.util.Locale.ROOT)
+                        : "");
+    }
+
+    /**
+     * Inisial anti-duplikat untuk daftar profil urutan buat: profil
+     * pertama yang memakai inisial dasar mempertahankannya, profil
+     * berikutnya yang tabrakan memakai pembeda dari namanya sendiri
+     * (angka terakhir dulu: Almurup06 -> A6, Almurup02 -> A2; lalu
+     * huruf/angka unik berikutnya; terakhir nomor urut tabrakan).
+     * Hasil dijamin unik di dalam daftar yang diberikan.
+     */
+    public static java.util.List<String> uniqueInitials(
+            java.util.List<String> labels) {
+        java.util.List<String> result = new java.util.ArrayList<>();
+        if (labels == null) {
+            return result;
+        }
+        java.util.List<String> bases = new java.util.ArrayList<>();
+        for (String label : labels) {
+            bases.add(initialsFor(label));
+        }
+        // Cadangkan inisial dasar kemunculan pertama agar pembeda
+        // profil tabrakan tidak mencuri inisial profil lain.
+        java.util.Set<String> reserved = new java.util.HashSet<>();
+        java.util.Set<String> seenBase = new java.util.HashSet<>();
+        for (String base : bases) {
+            if (seenBase.add(base)) {
+                reserved.add(base);
+            }
+        }
+        java.util.Set<String> used = new java.util.HashSet<>();
+        java.util.Map<String, Integer> collisionCount =
+                new java.util.HashMap<>();
+        for (int i = 0; i < labels.size(); i++) {
+            String base = bases.get(i);
+            if (used.add(base)) {
+                result.add(base);
+                continue;
+            }
+            String label = labels.get(i) == null ? "" : labels.get(i).trim();
+            String first = label.isEmpty() ? "?"
+                    : label.substring(0, 1).toUpperCase(java.util.Locale.ROOT);
+            java.util.List<String> candidates = new java.util.ArrayList<>();
+            // Angka terakhir nama adalah pembeda paling dikenali.
+            for (int j = label.length() - 1; j >= 0; j--) {
+                char c = label.charAt(j);
+                if (Character.isDigit(c)) {
+                    candidates.add(first + c);
+                    break;
+                }
+            }
+            for (int j = 1; j < label.length(); j++) {
+                char c = label.charAt(j);
+                if (Character.isLetterOrDigit(c)) {
+                    candidates.add(first + Character.toLowerCase(c));
+                }
+            }
+            int n = collisionCount.containsKey(base)
+                    ? collisionCount.get(base) + 1 : 2;
+            collisionCount.put(base, n);
+            for (int k = n; k < n + 20; k++) {
+                candidates.add(first + (k % 10));
+            }
+            String chosen = null;
+            for (String candidate : candidates) {
+                if (!used.contains(candidate)
+                        && !reserved.contains(candidate)) {
+                    chosen = candidate;
+                    break;
+                }
+            }
+            if (chosen == null) {
+                chosen = first + n;
+            }
+            used.add(chosen);
+            result.add(chosen);
+        }
+        return result;
+    }
+
+    /** Pola latar avatar menurut urutan buat (10 pola bergilir). */
+    public static int avatarPatternForIndex(int index) {
+        return Math.floorMod(index, 10);
+    }
+
+    /** Gambar pola unik avatar di dalam lingkaran bounds. */
+    private static void drawAvatarPattern(Canvas canvas,
+                                          android.graphics.RectF bounds,
+                                          int pattern, int color) {
+        float cx = bounds.centerX();
+        float cy = bounds.centerY();
+        float r = Math.min(bounds.width(), bounds.height()) / 2f;
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(0x66FFFFFF);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Math.max(1.5f, r * 0.09f));
+        canvas.save();
+        android.graphics.Path clip = new android.graphics.Path();
+        clip.addOval(bounds, android.graphics.Path.Direction.CW);
+        canvas.clipPath(clip);
+        switch (Math.floorMod(pattern, 10)) {
+            case 0: // cincin dalam
+                canvas.drawCircle(cx, cy, r * 0.78f, paint);
+                break;
+            case 1: // garis diagonal
+                for (float o = -r; o <= r; o += r * 0.45f) {
+                    canvas.drawLine(cx + o - r, cy + r, cx + o + r, cy - r,
+                            paint);
+                }
+                break;
+            case 2: // titik-titik
+                paint.setStyle(Paint.Style.FILL);
+                for (int ix = -1; ix <= 1; ix++) {
+                    for (int iy = -1; iy <= 1; iy++) {
+                        if (ix == 0 && iy == 0) {
+                            continue;
+                        }
+                        canvas.drawCircle(cx + ix * r * 0.55f,
+                                cy + iy * r * 0.55f, r * 0.09f, paint);
+                    }
+                }
+                break;
+            case 3: // gelombang bawah
+                android.graphics.Path wave = new android.graphics.Path();
+                wave.moveTo(cx - r, cy + r * 0.45f);
+                wave.quadTo(cx - r * 0.5f, cy + r * 0.1f, cx, cy + r * 0.45f);
+                wave.quadTo(cx + r * 0.5f, cy + r * 0.8f, cx + r,
+                        cy + r * 0.45f);
+                canvas.drawPath(wave, paint);
+                break;
+            case 4: // segitiga atas
+                android.graphics.Path tri = new android.graphics.Path();
+                tri.moveTo(cx, cy - r * 0.95f);
+                tri.lineTo(cx - r * 0.8f, cy - r * 0.15f);
+                tri.lineTo(cx + r * 0.8f, cy - r * 0.15f);
+                tri.close();
+                canvas.drawPath(tri, paint);
+                break;
+            case 5: // belah ketupat
+                android.graphics.Path diamond = new android.graphics.Path();
+                diamond.moveTo(cx, cy - r * 0.85f);
+                diamond.lineTo(cx + r * 0.85f, cy);
+                diamond.lineTo(cx, cy + r * 0.85f);
+                diamond.lineTo(cx - r * 0.85f, cy);
+                diamond.close();
+                canvas.drawPath(diamond, paint);
+                break;
+            case 6: // garis horizontal
+                for (float o = -r * 0.6f; o <= r * 0.6f; o += r * 0.4f) {
+                    canvas.drawLine(cx - r, cy + o, cx + r, cy + o, paint);
+                }
+                break;
+            case 7: // cincin ganda
+                canvas.drawCircle(cx, cy, r * 0.85f, paint);
+                canvas.drawCircle(cx, cy, r * 0.62f, paint);
+                break;
+            case 8: // silang diagonal
+                canvas.drawLine(cx - r * 0.8f, cy - r * 0.8f,
+                        cx + r * 0.8f, cy + r * 0.8f, paint);
+                canvas.drawLine(cx + r * 0.8f, cy - r * 0.8f,
+                        cx - r * 0.8f, cy + r * 0.8f, paint);
+                break;
+            default: // bintik sudut
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawCircle(cx - r * 0.62f, cy - r * 0.62f,
+                        r * 0.14f, paint);
+                canvas.drawCircle(cx + r * 0.62f, cy - r * 0.62f,
+                        r * 0.14f, paint);
+                canvas.drawCircle(cx - r * 0.62f, cy + r * 0.62f,
+                        r * 0.14f, paint);
+                canvas.drawCircle(cx + r * 0.62f, cy + r * 0.62f,
+                        r * 0.14f, paint);
+                break;
+        }
+        canvas.restore();
+    }
+
+    /** Latar lingkaran avatar berwarna + pola unik + garis tepi. */
+    private static final class AvatarDrawable extends Drawable {
+        private final int color;
+        private final int pattern;
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        AvatarDrawable(int color, int pattern) {
+            this.color = color;
+            this.pattern = pattern;
+            fill.setColor(color);
+            fill.setStyle(Paint.Style.FILL);
+            stroke.setColor(lighten(color, 0.35f));
+            stroke.setStyle(Paint.Style.STROKE);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            android.graphics.Rect b = getBounds();
+            android.graphics.RectF bounds = new android.graphics.RectF(b);
+            canvas.drawOval(bounds, fill);
+            drawAvatarPattern(canvas, bounds, pattern, color);
+            stroke.setStrokeWidth(Math.max(1.5f, bounds.width() * 0.03f));
+            android.graphics.RectF inset = new android.graphics.RectF(bounds);
+            float half = stroke.getStrokeWidth() / 2f;
+            inset.inset(half, half);
+            canvas.drawOval(inset, stroke);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            fill.setAlpha(alpha);
+            stroke.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter colorFilter) {
+            fill.setColorFilter(colorFilter);
+            stroke.setColorFilter(colorFilter);
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    /** Bitmap avatar (inisial + pola) untuk shortcut ikon aplikasi. */
+    public static android.graphics.Bitmap avatarBitmap(
+            String initials, int color, int pattern, int sizePx) {
+        int size = Math.max(48, sizePx);
+        android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                size, size, android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        android.graphics.RectF bounds =
+                new android.graphics.RectF(0, 0, size, size);
+        Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fill.setColor(color);
+        canvas.drawOval(bounds, fill);
+        drawAvatarPattern(canvas, bounds, pattern, color);
+        Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+        text.setColor(Color.WHITE);
+        text.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        text.setTextAlign(Paint.Align.CENTER);
+        text.setTextSize(size * 0.38f);
+        android.graphics.Rect textBounds = new android.graphics.Rect();
+        String shown = initials == null || initials.isEmpty() ? "?" : initials;
+        text.getTextBounds(shown, 0, shown.length(), textBounds);
+        canvas.drawText(shown, size / 2f,
+                size / 2f - textBounds.exactCenterY(), text);
+        return bitmap;
     }
 
     /** Avatar lingkaran berisi inisial nama profil. */
@@ -313,6 +612,19 @@ public final class Theme {
 
     public static View avatar(Context ctx, String label, String seed,
                               int sizeDp, int color, android.graphics.Bitmap photo) {
+        return avatar(ctx, label, initialsFor(label),
+                avatarPatternForIndex(seed == null ? 0 : seed.hashCode()),
+                sizeDp, color, photo);
+    }
+
+    /**
+     * Avatar identitas profil: inisial anti-duplikat + pola unik +
+     * warna unik; foto pilihan user menggantikan semuanya bila ada.
+     */
+    public static View avatar(Context ctx, String label, String initials,
+                              int pattern, int sizeDp, int color,
+                              android.graphics.Bitmap photo) {
+        String clean = label == null ? "" : label.trim();
         if (photo != null && !photo.isRecycled()) {
             ImageView iv = new ImageView(ctx);
             iv.setImageBitmap(photo);
@@ -320,7 +632,6 @@ public final class Theme {
             iv.setLayoutParams(new LinearLayout.LayoutParams(
                     dp(ctx, sizeDp), dp(ctx, sizeDp)));
             iv.setContentDescription(label);
-            // Potong jadi lingkaran + garis tepi warna avatar.
             iv.setClipToOutline(true);
             iv.setOutlineProvider(new android.view.ViewOutlineProvider() {
                 @Override
@@ -335,35 +646,13 @@ public final class Theme {
             iv.setForeground(ring);
             return iv;
         }
-        String clean = label == null ? "" : label.trim();
-        String initials = "?";
-        if (!clean.isEmpty()) {
-            String[] parts = clean.split("\\s+");
-            if (parts.length > 1 && !parts[1].isEmpty()) {
-                initials = parts[0].substring(0, 1).toUpperCase(java.util.Locale.ROOT)
-                        + parts[1].substring(0, 1).toUpperCase(java.util.Locale.ROOT);
-            } else {
-                // Nama satu kata: dua huruf pertama (Wiw -> Wi, waw -> Wa)
-                // agar profil berawalan sama tetap bisa dibedakan.
-                String first = parts[0];
-                initials = first.substring(0, 1).toUpperCase(java.util.Locale.ROOT)
-                        + (first.length() > 1
-                                ? first.substring(1, 2).toLowerCase(java.util.Locale.ROOT)
-                                : "");
-            }
-        }
         TextView t = new TextView(ctx);
-        t.setText(initials);
+        t.setText(initials == null || initials.isEmpty() ? "?" : initials);
         t.setTextColor(Color.WHITE);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeDp >= 48 ? 17 : 14);
         t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         t.setGravity(Gravity.CENTER);
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(color);
-        circle.setStroke(Math.max(1, dp(ctx, 1.15f)),
-                lighten(color, 0.35f));
-        t.setBackground(circle);
+        t.setBackground(new AvatarDrawable(color, pattern));
         t.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp)));
         t.setContentDescription(clean);
         return t;

@@ -31,17 +31,25 @@ public final class Lang {
 
     private static final Map<String, String[]> DICT = buildDict();
 
+    /** Cache kode bahasa: t() dipanggil ratusan kali saat layar dibangun. */
+    private static volatile String cachedCode;
+
     private Lang() {
     }
 
     public static String code(Context ctx) {
+        String cached = cachedCode;
+        if (cached != null) {
+            return cached;
+        }
         if (ctx == null) {
             return DEFAULT_CODE;
         }
         try {
             SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             String code = prefs.getString(KEY, DEFAULT_CODE);
-            return isValid(code) ? code : DEFAULT_CODE;
+            cachedCode = isValid(code) ? code : DEFAULT_CODE;
+            return cachedCode;
         } catch (RuntimeException e) {
             return DEFAULT_CODE;
         }
@@ -53,6 +61,7 @@ public final class Lang {
         }
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putString(KEY, code).commit();
+        cachedCode = code;
     }
 
     /** Terjemahkan teks-sumber Indonesia ke bahasa aktif. */
@@ -470,6 +479,45 @@ public final class Lang {
         put(m, "Tutup",
                 "Close", "Cerrar", "Fechar",
                 "Kapat", "Đóng");
+        put(m, "WebRTC diblokir. IP lokal tidak bocor ke halaman.",
+                "WebRTC blocked. Your local IP does not leak to pages.",
+                "WebRTC bloqueado. Tu IP local no se filtra a las páginas.",
+                "WebRTC bloqueado. Seu IP local não vaza para as páginas.",
+                "WebRTC engellendi. Yerel IP'niz sayfalara sızmaz.",
+                "Đã chặn WebRTC. IP cục bộ của bạn không rò rỉ vào trang.");
+        put(m, "WebRTC diizinkan untuk panggilan di halaman web.",
+                "WebRTC allowed for calls in web pages.",
+                "WebRTC permitido para llamadas en páginas web.",
+                "WebRTC permitido para chamadas em páginas web.",
+                "Web sayfalarındaki aramalar için WebRTC'ye izin verildi.",
+                "Đã cho phép WebRTC cho cuộc gọi trên trang web.");
+        put(m, "Koneksi tidak stabil, mencoba lagi…",
+                "Unstable connection, retrying…",
+                "Conexión inestable, reintentando…",
+                "Conexão instável, tentando novamente…",
+                "Bağlantı kararsız, yeniden deneniyor…",
+                "Kết nối không ổn định, đang thử lại…");
+        put(m, "Koneksi lambat, halaman tetap dimuat…",
+                "Slow connection, page is still loading…",
+                "Conexión lenta, la página sigue cargando…",
+                "Conexão lenta, a página continua carregando…",
+                "Bağlantı yavaş, sayfa yüklenmeye devam ediyor…",
+                "Kết nối chậm, trang vẫn đang tải…");
+        put(m, "Koneksi terputus. Halaman dari cache tetap bisa dibuka.",
+                "Connection lost. Cached pages can still be opened.",
+                "Conexión perdida. Las páginas en caché aún se pueden abrir.",
+                "Conexão perdida. Páginas em cache ainda podem ser abertas.",
+                "Bağlantı koptu. Önbellekteki sayfalar hâlâ açılabilir.",
+                "Mất kết nối. Trang đã lưu trong bộ nhớ đệm vẫn mở được.");
+        put(m, "Blokir WebRTC",
+                "Block WebRTC", "Bloquear WebRTC", "Bloquear WebRTC",
+                "WebRTC'yi engelle", "Chặn WebRTC");
+        put(m, "IP lokal WiFi/HP tidak bocor ke halaman; panggilan suara/video di halaman web tidak jalan",
+                "Local WiFi/phone IP does not leak to pages; voice/video calls in web pages will not work",
+                "La IP local del WiFi/teléfono no se filtra a las páginas; las llamadas de voz/video en páginas web no funcionarán",
+                "O IP local do Wi-Fi/celular não vaza para as páginas; chamadas de voz/vídeo em páginas web não funcionarão",
+                "Yerel WiFi/telefon IP'si sayfalara sızmaz; web sayfalarındaki sesli/görüntülü aramalar çalışmaz",
+                "IP WiFi/điện thoại cục bộ không rò rỉ vào trang; cuộc gọi thoại/video trên trang web sẽ không hoạt động");
         put(m, "Browser Privat Muse",
                 "Private Muse Browser", "Navegador privado de Muse", "Navegador privado do Muse",
                 "Muse özel tarayıcı", "Trình duyệt Muse riêng tư");

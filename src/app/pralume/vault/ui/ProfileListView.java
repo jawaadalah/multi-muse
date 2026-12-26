@@ -93,10 +93,20 @@ public final class ProfileListView {
 
         final List<View> cards = new ArrayList<>();
         Map<String, Integer> avatarColors = new HashMap<>();
+        Map<String, String> avatarInitials = new HashMap<>();
+        Map<String, Integer> avatarPatterns = new HashMap<>();
         List<Profile> byCreated = new ArrayList<>(list);
         Collections.sort(byCreated, Comparator.comparingLong(p -> p.createdAt));
+        List<String> labelsByCreated = new ArrayList<>();
+        for (Profile profile : byCreated) {
+            labelsByCreated.add(profile.label);
+        }
+        List<String> uniqueInitials = Theme.uniqueInitials(labelsByCreated);
         for (int i = 0; i < byCreated.size(); i++) {
             avatarColors.put(byCreated.get(i).id, Theme.avatarColorForIndex(i));
+            avatarInitials.put(byCreated.get(i).id, uniqueInitials.get(i));
+            avatarPatterns.put(byCreated.get(i).id,
+                    Theme.avatarPatternForIndex(i));
         }
         if (list.size() > 3) {
             EditText search = Theme.input(ctx, Lang.t(ctx, "Cari profil"));
@@ -147,8 +157,13 @@ public final class ProfileListView {
                     boolean active = activeId != null && activeId.equals(p.id);
                     Status status = statuses == null ? null : statuses.get(p.id);
                     Integer color = avatarColors.get(p.id);
+                    String initials = avatarInitials.get(p.id);
+                    Integer pattern = avatarPatterns.get(p.id);
                     View card = profileCard(ctx, p, active, status,
-                            color == null ? Theme.avatarColor(p.id) : color, cb);
+                            color == null ? Theme.avatarColor(p.id) : color,
+                            initials == null ? Theme.initialsFor(p.label)
+                                    : initials,
+                            pattern == null ? 0 : pattern, cb);
                     card.setTag((p.label + " " + p.code())
                             .toLowerCase(Locale.ROOT));
                     cards.add(card);
@@ -194,10 +209,7 @@ public final class ProfileListView {
     /** Foto profil pilihan user dari folder profil, atau null (pakai inisial). */
     private static android.graphics.Bitmap loadAvatar(Context ctx, Profile p) {
         try {
-            java.io.File file = ProfileRepository.avatarFile(ctx, p.id);
-            if (file.isFile()) {
-                return android.graphics.BitmapFactory.decodeFile(file.getPath());
-            }
+            return Theme.cachedAvatar(ProfileRepository.avatarFile(ctx, p.id));
         } catch (Throwable ignored) {
         }
         return null;
@@ -218,7 +230,9 @@ public final class ProfileListView {
     }
 
     private static View profileCard(Context ctx, Profile p, boolean active,
-                                    Status status, int avatarColor, Callback cb) {
+                                    Status status, int avatarColor,
+                                    String avatarInitials, int avatarPattern,
+                                    Callback cb) {
         LinearLayout card = Theme.card(ctx);
         // Kartu flat yang bisa diketuk: umpan balik hanya garis tepi
         // menebal/beraksen; profil aktif tepinya aksen permanen.
@@ -230,8 +244,8 @@ public final class ProfileListView {
         LinearLayout head = new LinearLayout(ctx);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(Theme.avatar(ctx, p.label, p.id, 48, avatarColor,
-                loadAvatar(ctx, p)));
+        head.addView(Theme.avatar(ctx, p.label, avatarInitials,
+                avatarPattern, 48, avatarColor, loadAvatar(ctx, p)));
         LinearLayout headTexts = new LinearLayout(ctx);
         headTexts.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams headTextsLp = new LinearLayout.LayoutParams(

@@ -26,6 +26,8 @@ public final class SecurityView {
 
         void onToggleMeta(boolean v);
 
+        void onToggleBlockWebRtc(boolean v);
+
 
         void onToggleDomainLog(boolean v);
 
@@ -180,6 +182,17 @@ public final class SecurityView {
                 (buttonView, isChecked) -> {
                     if (cb != null) {
                         cb.onToggleMeta(isChecked);
+                    }
+                });
+        card.addView(Theme.divider(ctx));
+        Theme.addSwitchRow(ctx, card,
+                Lang.t(ctx, "Blokir WebRTC"),
+                Lang.t(ctx, "IP lokal WiFi/HP tidak bocor ke halaman; "
+                        + "panggilan suara/video di halaman web tidak jalan"),
+                settings == null || settings.blockWebRtc(),
+                (buttonView, isChecked) -> {
+                    if (cb != null) {
+                        cb.onToggleBlockWebRtc(isChecked);
                     }
                 });
         card.addView(Theme.divider(ctx));
