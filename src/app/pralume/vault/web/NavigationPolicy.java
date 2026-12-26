@@ -112,6 +112,12 @@ public final class NavigationPolicy {
         return normalizeHost(uri.getHost());
     }
 
+    /** Host internal muse.ai/Meta auth (tanpa login Meta) untuk izin media. */
+    public static boolean isInternalMediaHost(String host) {
+        String h = normalizeHost(host);
+        return h != null && isInternalHost(h, false);
+    }
+
     private static boolean isInternalHost(String host, boolean metaLoginAllowed) {
         if (host.equals("muse.ai") || host.endsWith(".muse.ai")) {
             return true;

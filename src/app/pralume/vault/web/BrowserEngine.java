@@ -909,6 +909,7 @@ public final class BrowserEngine {
 
     /** Best-effort, tidak pernah crash. */
     public void destroy() {
+        removeFullscreenVideoView();
         destroyed = true;
         closePopup();
         destroyWebView(webView);
@@ -1156,7 +1157,10 @@ public final class BrowserEngine {
         // Popup autentikasi sering dibuka sesudah proses async; kebijakan
         // navigasi yang sama tetap menjaga WebView anak.
         s.setJavaScriptCanOpenWindowsAutomatically(true);
-        s.setMediaPlaybackRequiresUserGesture(true);
+        // Video/audio halaman boleh berputar saat user mengetuknya di
+        // halaman; mewajibkan gestur tambahan membuat pemutar video
+        // lama macet di spinner (laporan user 27 Des 2026).
+        s.setMediaPlaybackRequiresUserGesture(false);
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(true);
         s.setCacheMode(isOnline(context)
@@ -1425,6 +1429,40 @@ public final class BrowserEngine {
 
     // ---------- WebChromeClient ----------
 
+    /** View video layar penuh yang sedang tampil (custom view). */
+    private View fullscreenVideoView;
+    private WebChromeClient.CustomViewCallback fullscreenVideoCallback;
+
+    /** True bila video layar penuh sedang tampil. */
+    public boolean isFullscreenVideo() {
+        return fullscreenVideoView != null;
+    }
+
+    /** Tutup video layar penuh (tombol Back). */
+    public void hideFullscreenVideo() {
+        if (fullscreenVideoCallback != null) {
+            try {
+                fullscreenVideoCallback.onCustomViewHidden();
+            } catch (Throwable ignored) {
+            }
+        }
+        removeFullscreenVideoView();
+    }
+
+    private void removeFullscreenVideoView() {
+        if (fullscreenVideoView != null) {
+            try {
+                ViewGroup parent = (ViewGroup) fullscreenVideoView.getParent();
+                if (parent != null) {
+                    parent.removeView(fullscreenVideoView);
+                }
+            } catch (Throwable ignored) {
+            }
+            fullscreenVideoView = null;
+        }
+        fullscreenVideoCallback = null;
+    }
+
     private final class EngineChromeClient extends WebChromeClient {
 
         private final boolean isPopup;
@@ -1462,10 +1500,68 @@ public final class BrowserEngine {
 
         @Override
         public void onPermissionRequest(PermissionRequest request) {
-            // Kamera/mikrofon/media selalu ditolak.
-            if (request != null) {
-                request.deny();
+            // Kamera/mikrofon/MIDI selalu ditolak. Satu-satunya yang
+            // diizinkan: protected media (DRM/Widevine) untuk origin
+            // internal, tanpa itu video lama muse.ai macet loading.
+            if (request == null) {
+                return;
             }
+            try {
+                Uri origin = request.getOrigin();
+                boolean internal = origin != null
+                        && NavigationPolicy.isInternalMediaHost(origin.getHost());
+                java.util.List<String> grant = new java.util.ArrayList<>();
+                if (internal) {
+                    for (String resource : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                                .equals(resource)) {
+                            grant.add(resource);
+                        }
+                    }
+                }
+                if (grant.isEmpty()) {
+                    request.deny();
+                } else {
+                    request.grant(grant.toArray(new String[0]));
+                }
+            } catch (Throwable t) {
+                try {
+                    request.deny();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        @Override
+        public void onShowCustomView(View view,
+                                     CustomViewCallback callback) {
+            // Video layar penuh: tanpa ini pemutar HTML5 gagal masuk
+            // fullscreen / tampil hitam di WebView.
+            if (view == null) {
+                if (callback != null) {
+                    callback.onCustomViewHidden();
+                }
+                return;
+            }
+            removeFullscreenVideoView();
+            fullscreenVideoView = view;
+            fullscreenVideoCallback = callback;
+            try {
+                ViewGroup parent = (ViewGroup) view.getParent();
+                if (parent != null) {
+                    parent.removeView(view);
+                }
+            } catch (Throwable ignored) {
+            }
+            root.addView(view, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            view.bringToFront();
+        }
+
+        @Override
+        public void onHideCustomView() {
+            removeFullscreenVideoView();
         }
 
         @Override
