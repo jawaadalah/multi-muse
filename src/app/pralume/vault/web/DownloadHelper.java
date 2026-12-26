@@ -510,12 +510,59 @@ public final class DownloadHelper {
     // ---------- inti unduhan (thread latar) ----------
 
     private static final class DownloadException extends Exception {
+        final boolean transientError;
+
         DownloadException(String msg) {
+            this(msg, false);
+        }
+
+        DownloadException(String msg, boolean transientError) {
             super(msg);
+            this.transientError = transientError;
         }
     }
 
+    /**
+     * Unduhan HTTPS dengan coba-ulang terbatas untuk gangguan sesaat
+     * (putus di tengah, timeout, HTTP 502/503/504): maks 3 percobaan,
+     * jeda 2 lalu 5 detik. Berkas sebagian selalu dibersihkan oleh
+     * percobaan yang gagal; pembatalan user tidak pernah dicoba ulang.
+     */
     private static File downloadBlocking(Context ctx, Profile profile, String url,
+                                         String contentDisposition, String mimeType,
+                                         String userAgent, CookieProvider cookies,
+                                         String suggestedName,
+                                         CancellationToken token,
+                                         Handler main,
+                                         Callback cb) throws Exception {
+        long[] delays = {2000L, 5000L};
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return downloadBlockingOnce(ctx, profile, url,
+                        contentDisposition, mimeType, userAgent, cookies,
+                        suggestedName, token, main, cb);
+            } catch (Exception e) {
+                boolean transientError = e instanceof java.io.IOException
+                        || (e instanceof DownloadException
+                                && ((DownloadException) e).transientError);
+                if (!transientError || attempt >= delays.length
+                        || (token != null && token.isCancelled())) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(delays[attempt]);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+                if (token != null && token.isCancelled()) {
+                    throw new DownloadException("Unduhan dibatalkan.");
+                }
+            }
+        }
+    }
+
+    private static File downloadBlockingOnce(Context ctx, Profile profile, String url,
                                          String contentDisposition, String mimeType,
                                          String userAgent, CookieProvider cookies,
                                          String suggestedName,
@@ -584,7 +631,8 @@ public final class DownloadHelper {
                             + (code == 401 || code == 403
                                     ? ". Sesi profil ini mungkin kedaluwarsa; "
                                             + "muat ulang halaman lalu coba lagi."
-                                    : "."));
+                                    : "."),
+                            code == 502 || code == 503 || code == 504);
                 }
 
                 long declared = conn.getContentLengthLong();

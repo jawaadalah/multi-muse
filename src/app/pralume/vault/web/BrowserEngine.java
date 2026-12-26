@@ -24,6 +24,7 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
 import androidx.webkit.ProfileStore;
+import androidx.webkit.ScriptHandler;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
@@ -69,12 +70,106 @@ public final class BrowserEngine {
         void onPageFinished(String url, String title);
 
         /** Kegagalan muat frame utama (offline, DNS, TLS, Safe Browsing). */
-        void onPageError(String url, String message);
+        void onPageError(String url, String message, int errorCode);
 
         void onFindResult(int activeMatch, int totalMatches);
     }
 
     private static final String HOME_URL = "https://muse.ai";
+
+    /**
+     * Blokir WebRTC: ganti konstruktor RTCPeerConnection dengan fungsi
+     * yang selalu menolak, sebelum skrip halaman berjalan (document
+     * start). Tanpa peer connection, halaman tidak bisa mengumpulkan
+     * kandidat ICE berisi IP lokal WiFi/HP. Chat/login/unduhan tidak
+     * memakai WebRTC; yang terpengaruh hanya panggilan suara/video di
+     * halaman web. IP publik tetap terlihat situs apa adanya.
+     */
+    static final String WEBRTC_BLOCK_SCRIPT =
+            "(function(){try{"
+            + "var blocked=function(){throw new DOMException("
+            + "'WebRTC diblokir Multi Muse','NotAllowedError');};"
+            + "['RTCPeerConnection','webkitRTCPeerConnection',"
+            + "'mozRTCPeerConnection'].forEach(function(k){"
+            + "try{Object.defineProperty(window,k,"
+            + "{value:blocked,configurable:false,writable:false});}"
+            + "catch(e){try{window[k]=blocked;}catch(_){}}});"
+            + "}catch(e){}})();";
+
+    /** Penangkap Blob + nama asli berkas (lihat injectBlobHook). */
+    static final String BLOB_HOOK_SCRIPT =
+            "(function(){"
+            + "if(window.__mmHookVersion>=2){return 'already';}"
+            + "window.__mmHookVersion=2;window.__mmHookInstalled=true;"
+            + "window.__mmBlobs=window.__mmBlobs||{};"
+            + "window.__mmBlobKeys=window.__mmBlobKeys||[];"
+            + "window.__mmDownloadNames=window.__mmDownloadNames||{};"
+            + "window.__mmLastDownloadName=window.__mmLastDownloadName||'';"
+            + "window.__mmLastDownloadAt=window.__mmLastDownloadAt||0;"
+            + "function remember(href,name){try{if(!href||!name)return;"
+            + "name=String(name).trim();if(!name)return;"
+            + "window.__mmDownloadNames[href]=name;"
+            + "if(/^(blob|data):/i.test(href)){"
+            + "window.__mmLastDownloadName=name;"
+            + "window.__mmLastDownloadAt=Date.now();}"
+            + "var keys=Object.keys(window.__mmDownloadNames);"
+            + "while(keys.length>24){"
+            + "delete window.__mmDownloadNames[keys.shift()];}"
+            + "}catch(e){}}"
+            + "function anchorName(a){try{if(!a)return '';"
+            + "var n=a.getAttribute?a.getAttribute('download'):null;"
+            + "if(n&&String(n).trim())return String(n).trim();"
+            + "n=a.title||(a.getAttribute?a.getAttribute('aria-label'):'')"
+            + "||'';n=String(n).trim();"
+            + "return /\\.[A-Za-z0-9]{1,12}(\\s|$|\\u00B7|\\()/.test(n)"
+            + "?n:'';}catch(e){return '';}}"
+            + "var origCreate=URL.createObjectURL.bind(URL);"
+            + "URL.createObjectURL=function(obj){"
+            + "var u=origCreate(obj);"
+            + "try{if(obj instanceof Blob&&obj.size>0"
+            + "&&obj.size<=104857600){"
+            + "window.__mmBlobs[u]=obj;"
+            + "window.__mmBlobKeys.push(u);"
+            + "if(obj.name){remember(u,obj.name);}"
+            + "while(window.__mmBlobKeys.length>4){"
+            + "var old=window.__mmBlobKeys.shift();"
+            + "delete window.__mmBlobs[old];"
+            + "delete window.__mmDownloadNames[old];}"
+            + "}}catch(e){}"
+            + "return u;};"
+            + "try{var origAnchorClick=HTMLAnchorElement.prototype.click;"
+            + "HTMLAnchorElement.prototype.click=function(){"
+            + "remember(this.href,anchorName(this));"
+            + "return origAnchorClick.apply(this,arguments);};}catch(e){}"
+            + "try{document.addEventListener('click',function(e){try{"
+            + "var t=e.target;"
+            + "var a=t&&t.closest?t.closest('a[href]'):null;"
+            + "if(a){remember(a.href,anchorName(a));return;}"
+            + "var el=t&&t.closest"
+            + "?t.closest('button,[role=\"button\"]'):null;"
+            + "if(el){var label=el.getAttribute('aria-label')"
+            + "||el.title||el.textContent||'';"
+            + "label=String(label).trim();"
+            + "if(/\\.[A-Za-z0-9]{1,12}(\\s|$|\\u00B7|\\()/.test(label)){"
+            + "window.__mmLastDownloadName=label.slice(0,300);"
+            + "window.__mmLastDownloadAt=Date.now();}}"
+            + "}catch(err){}},true);}catch(e){}"
+            + "return 'installed';})()";
+
+    private static Boolean documentStartSupported;
+
+    private static boolean documentStartSupported() {
+        if (documentStartSupported == null) {
+            try {
+                documentStartSupported = WebViewFeature.isFeatureSupported(
+                        WebViewFeature.DOCUMENT_START_SCRIPT);
+            } catch (Throwable t) {
+                documentStartSupported = false;
+            }
+        }
+        return documentStartSupported;
+    }
+
 
     private final Context context;
     private final Profile profile;
@@ -90,6 +185,8 @@ public final class BrowserEngine {
     private boolean isolated;
     private boolean lastBuildIsolated;
     private boolean destroyed;
+    private final java.util.Map<WebView, ScriptHandler> webRtcHandlers =
+            new java.util.WeakHashMap<>();
     private int textZoom = 100;
 
     public BrowserEngine(Context ctx, Profile profile, SettingsStore settings,
@@ -410,8 +507,33 @@ public final class BrowserEngine {
      * ada jembatan JavaScript, tidak ada data yang dikirim ke mana
      * pun sampai user benar-benar menekan unduh.
      */
+    /**
+     * Pasang penangkap Blob sejak document start di origin internal,
+     * sebelum skrip halaman berjalan: blob yang dibuat sangat awal
+     * tetap tertangkap dan tidak perlu suntikan ulang tiap halaman
+     * selesai dimuat. WebView tanpa document-start memakai
+     * injectBlobHook() sebagai cadangan.
+     */
+    private void installBlobHookDocumentStart(WebView wv) {
+        if (wv == null || !documentStartSupported()) {
+            return;
+        }
+        try {
+            java.util.Set<String> origins = new java.util.HashSet<>();
+            origins.add("https://muse.ai");
+            origins.add("https://*.muse.ai");
+            origins.add("https://auth.meta.com");
+            origins.add("https://accounts.meta.com");
+            WebViewCompat.addDocumentStartJavaScript(
+                    wv, BLOB_HOOK_SCRIPT, origins);
+        } catch (Throwable ignored) {
+            // Cadangan injectBlobHook tetap dipanggil saat halaman selesai.
+        }
+    }
+
     private void injectBlobHook(WebView view) {
-        if (view == null || destroyed) {
+        if (view == null || destroyed || documentStartSupported()) {
+            // Jalur utama sudah terpasang sejak document start.
             return;
         }
         String url = null;
@@ -423,63 +545,7 @@ public final class BrowserEngine {
                 != NavigationPolicy.Decision.INTERNAL) {
             return;
         }
-        String script = "(function(){"
-                + "if(window.__mmHookVersion>=2){return 'already';}"
-                + "window.__mmHookVersion=2;window.__mmHookInstalled=true;"
-                + "window.__mmBlobs=window.__mmBlobs||{};"
-                + "window.__mmBlobKeys=window.__mmBlobKeys||[];"
-                + "window.__mmDownloadNames=window.__mmDownloadNames||{};"
-                + "window.__mmLastDownloadName=window.__mmLastDownloadName||'';"
-                + "window.__mmLastDownloadAt=window.__mmLastDownloadAt||0;"
-                + "function remember(href,name){try{if(!href||!name)return;"
-                + "name=String(name).trim();if(!name)return;"
-                + "window.__mmDownloadNames[href]=name;"
-                + "if(/^(blob|data):/i.test(href)){"
-                + "window.__mmLastDownloadName=name;"
-                + "window.__mmLastDownloadAt=Date.now();}"
-                + "var keys=Object.keys(window.__mmDownloadNames);"
-                + "while(keys.length>24){"
-                + "delete window.__mmDownloadNames[keys.shift()];}"
-                + "}catch(e){}}"
-                + "function anchorName(a){try{if(!a)return '';"
-                + "var n=a.getAttribute?a.getAttribute('download'):null;"
-                + "if(n&&String(n).trim())return String(n).trim();"
-                + "n=a.title||(a.getAttribute?a.getAttribute('aria-label'):'')"
-                + "||'';n=String(n).trim();"
-                + "return /\\.[A-Za-z0-9]{1,12}(\\s|$|\\u00B7|\\()/.test(n)"
-                + "?n:'';}catch(e){return '';}}"
-                + "var origCreate=URL.createObjectURL.bind(URL);"
-                + "URL.createObjectURL=function(obj){"
-                + "var u=origCreate(obj);"
-                + "try{if(obj instanceof Blob&&obj.size>0"
-                + "&&obj.size<=104857600){"
-                + "window.__mmBlobs[u]=obj;"
-                + "window.__mmBlobKeys.push(u);"
-                + "if(obj.name){remember(u,obj.name);}"
-                + "while(window.__mmBlobKeys.length>4){"
-                + "var old=window.__mmBlobKeys.shift();"
-                + "delete window.__mmBlobs[old];"
-                + "delete window.__mmDownloadNames[old];}"
-                + "}}catch(e){}"
-                + "return u;};"
-                + "try{var origAnchorClick=HTMLAnchorElement.prototype.click;"
-                + "HTMLAnchorElement.prototype.click=function(){"
-                + "remember(this.href,anchorName(this));"
-                + "return origAnchorClick.apply(this,arguments);};}catch(e){}"
-                + "try{document.addEventListener('click',function(e){try{"
-                + "var t=e.target;"
-                + "var a=t&&t.closest?t.closest('a[href]'):null;"
-                + "if(a){remember(a.href,anchorName(a));return;}"
-                + "var el=t&&t.closest"
-                + "?t.closest('button,[role=\"button\"]'):null;"
-                + "if(el){var label=el.getAttribute('aria-label')"
-                + "||el.title||el.textContent||'';"
-                + "label=String(label).trim();"
-                + "if(/\\.[A-Za-z0-9]{1,12}(\\s|$|\\u00B7|\\()/.test(label)){"
-                + "window.__mmLastDownloadName=label.slice(0,300);"
-                + "window.__mmLastDownloadAt=Date.now();}}"
-                + "}catch(err){}},true);}catch(e){}"
-                + "return 'installed';})()";
+        String script = BLOB_HOOK_SCRIPT;
         try {
             view.evaluateJavascript(script, null);
         } catch (Throwable ignored) {
@@ -700,6 +766,84 @@ public final class BrowserEngine {
      * membuat banyak profil tetap irit baterai: yang berjalan hanya
      * sesi aktif.
      */
+    /**
+     * Siapkan sesi prewarm di latar TANPA onPause: prioritas renderer
+     * di-waive dan raster luar layar dimatikan, tetapi pemuatan
+     * halaman dibiarkan selesai. (Bug lama: onPause seketika sesudah
+     * loadUrl membekukan timer/JS halaman, sehingga sesi "hangat"
+     * sebenarnya belum selesai dimuat dan baru bekerja saat dibuka --
+     * terasa sebagai loading lambat.) Jeda penuh dilakukan pemanggil
+     * sesudah progres 100% atau batas waktu prewarm.
+     */
+    /** Ada jaringan internet aktif (belum tentu tervalidasi penuh). */
+    public static boolean isOnline(Context ctx) {
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) ctx.getSystemService(
+                            Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return true;
+            }
+            android.net.Network network = cm.getActiveNetwork();
+            if (network == null) {
+                return false;
+            }
+            android.net.NetworkCapabilities caps =
+                    cm.getNetworkCapabilities(network);
+            return caps != null && caps.hasCapability(
+                    android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /**
+     * Mode cache mengikuti keadaan jaringan: online normal; offline
+     * sajikan cache dulu agar cangkang halaman tetap terbuka alih-alih
+     * layar error, tanpa memalsukan data segar.
+     */
+    public void applyNetworkCacheMode(boolean online) {
+        int mode = online ? WebSettings.LOAD_DEFAULT
+                : WebSettings.LOAD_CACHE_ELSE_NETWORK;
+        applyCacheMode(webView, mode);
+        applyCacheMode(popup, mode);
+    }
+
+    private void applyCacheMode(WebView wv, int mode) {
+        if (wv == null) {
+            return;
+        }
+        try {
+            wv.getSettings().setCacheMode(mode);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void prepareBackgroundWarm() {
+        if (destroyed) {
+            return;
+        }
+        prepareWarmOne(webView);
+        prepareWarmOne(popup);
+    }
+
+    private void prepareWarmOne(WebView wv) {
+        if (wv == null) {
+            return;
+        }
+        try {
+            wv.getSettings().setOffscreenPreRaster(false);
+        } catch (Throwable ignored) {
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                wv.setRendererPriorityPolicy(
+                        WebView.RENDERER_PRIORITY_WAIVED, false);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     public void pause() {
         if (destroyed) {
             return;
@@ -860,6 +1004,8 @@ public final class BrowserEngine {
             // Sebagian pengaturan gagal di WebView lama: lanjut dengan
             // pengaturan yang berhasil, kebijakan navigasi tetap menjaga.
         }
+        syncWebRtcBlock(wv);
+        installBlobHookDocumentStart(wv);
         applyTextZoom(wv);
         if (!isPopup) {
             try {
@@ -930,6 +1076,66 @@ public final class BrowserEngine {
                 .postDelayed(() -> send.accept(null), 700);
     }
 
+    /**
+     * Pasang/lepas pemblokir WebRTC pada satu WebView mengikuti
+     * sakelar Settings. Jalur utama document-start script (berjalan
+     * sebelum skrip halaman); WebView lama tanpa fitur itu memakai
+     * suntikan onPageStarted/onPageFinished sebagai cadangan.
+     */
+    private void syncWebRtcBlock(WebView wv) {
+        if (wv == null) {
+            return;
+        }
+        boolean block = settings == null || settings.blockWebRtc();
+        ScriptHandler existing = webRtcHandlers.get(wv);
+        if (block && existing == null && documentStartSupported()) {
+            try {
+                ScriptHandler handler = WebViewCompat
+                        .addDocumentStartJavaScript(wv, WEBRTC_BLOCK_SCRIPT,
+                                java.util.Collections.singleton("*"));
+                webRtcHandlers.put(wv, handler);
+            } catch (Throwable ignored) {
+                // Cadangan suntikan halaman tetap berjalan di bawah.
+            }
+        } else if (!block && existing != null) {
+            try {
+                existing.remove();
+            } catch (Throwable ignored) {
+            }
+            webRtcHandlers.remove(wv);
+        }
+    }
+
+    private void injectWebRtcBlockFallback(WebView view) {
+        if (view == null || documentStartSupported()
+                || (settings != null && !settings.blockWebRtc())) {
+            return;
+        }
+        try {
+            view.evaluateJavascript(WEBRTC_BLOCK_SCRIPT, null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Terapkan perubahan sakelar Blokir WebRTC ke sesi ini: handler
+     * dipasang/dilepas sekarang, halaman aktif dimuat ulang agar
+     * keadaan barunya berlaku seketika; sesi hangat lain berlaku
+     * pada navigasi berikutnya. Login dan profil tidak tersentuh.
+     */
+    public void applyWebRtcSetting(boolean reloadCurrentPage) {
+        syncWebRtcBlock(webView);
+        syncWebRtcBlock(popup);
+        if (reloadCurrentPage && webView != null && !destroyed) {
+            try {
+                if (webView.getUrl() != null) {
+                    webView.reload();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void applyHardening(WebView wv) {
         WebSettings s = wv.getSettings();
         s.setJavaScriptEnabled(true);
@@ -953,7 +1159,9 @@ public final class BrowserEngine {
         s.setMediaPlaybackRequiresUserGesture(true);
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(true);
-        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setCacheMode(isOnline(context)
+                ? WebSettings.LOAD_DEFAULT
+                : WebSettings.LOAD_CACHE_ELSE_NETWORK);
         s.setOffscreenPreRaster(true);
 
         wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
@@ -1046,6 +1254,7 @@ public final class BrowserEngine {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             super.onPageStarted(view, url, favicon);
+            injectWebRtcBlockFallback(view);
             // shouldOverrideUrlLoading tidak selalu dipanggil untuk redirect
             // server (302). Periksa lagi di sini agar rantai redirect ke host
             // luar tidak lolos diam-diam ke dalam profil (fail-closed).
@@ -1101,6 +1310,7 @@ public final class BrowserEngine {
         @Override
         public void onPageFinished(WebView view, String url) {
             super.onPageFinished(view, url);
+            injectWebRtcBlockFallback(view);
             injectBlobHook(view);
             if (view == webView && listener != null) {
                 try {
@@ -1119,7 +1329,8 @@ public final class BrowserEngine {
             if (listener != null && view == webView) {
                 try {
                     listener.onPageError(currentUrl(),
-                            "Sertifikat TLS tidak valid, halaman diblokir.");
+                            "Sertifikat TLS tidak valid, halaman diblokir.",
+                            WebViewClient.ERROR_FAILED_SSL_HANDSHAKE);
                 } catch (Throwable ignored) {
                 }
             } else {
@@ -1144,7 +1355,9 @@ public final class BrowserEngine {
                     try {
                         String failing = request.getUrl() == null
                                 ? currentUrl() : request.getUrl().toString();
-                        listener.onPageError(failing, message);
+                        listener.onPageError(failing, message,
+                                error == null ? WebViewClient.ERROR_UNKNOWN
+                                        : error.getErrorCode());
                     } catch (Throwable ignored) {
                         reportError(message);
                     }
@@ -1163,7 +1376,7 @@ public final class BrowserEngine {
             if (listener != null && view == webView) {
                 try {
                     listener.onPageError(currentUrl(),
-                            "Halaman berbahaya diblokir Safe Browsing.");
+                            "Halaman berbahaya diblokir Safe Browsing.", -999);
                 } catch (Throwable ignored) {
                 }
             } else {
@@ -1223,6 +1436,11 @@ public final class BrowserEngine {
         @Override
         public void onProgressChanged(WebView view, int newProgress) {
             super.onProgressChanged(view, newProgress);
+            if (isPopup) {
+                // Progres popup login bukan progres halaman utama;
+                // jangan gerakkan progress bar / jeda sesi karenanya.
+                return;
+            }
             if (listener != null) {
                 try {
                     listener.onProgress(newProgress);
