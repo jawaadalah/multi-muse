@@ -6,7 +6,7 @@
 
 **Browser Privat Muse** — satu aplikasi untuk banyak akun muse.ai, tiap akun punya ruangnya sendiri.
 
-![Version](https://img.shields.io/badge/version-2.9.5-1F6FEB?style=for-the-badge&labelColor=0A1931)
+![Version](https://img.shields.io/badge/version-2.9.6-1F6FEB?style=for-the-badge&labelColor=0A1931)
 ![Android](https://img.shields.io/badge/Android-7.0%2B-1F6FEB?style=for-the-badge&labelColor=0A1931)
 ![by Jawaadalah](https://img.shields.io/badge/by-Jawaadalah-1F6FEB?style=for-the-badge&labelColor=0A1931)
 
@@ -19,7 +19,7 @@
 ## Unduh
 
 APK terbaru ada di [Releases](https://github.com/jawaadalah/multi-muse/releases):
-**MultiMuse-v2.9.5.apk**. Pasang menimpa versi sebelumnya tanpa
+**MultiMuse-v2.9.6.apk**. Pasang menimpa versi sebelumnya tanpa
 uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 
 ## Fungsi & manfaat
@@ -33,6 +33,9 @@ uninstall — profil, sesi login, dan unduhanmu tetap utuh.
   latar dan langsung tampil saat dipilih lagi; profil yang jarang
   dibuka beristirahat agar RAM dan baterai tetap irit. Ada mode
   Irit, Seimbang, dan Performa yang bisa dipilih sesuai kebutuhan.
+- **Video berputar lancar.** Video dan audio di halaman langsung
+  berputar saat diketuk, termasuk video lama, dan bisa ditonton
+  layar penuh; tombol Back menutup layar penuhnya.
 - **Unduhan yang beres.** Berkas yang kamu unduh tersimpan dengan
   nama aslinya dan ekstensi yang benar, lengkap dengan progres,
   kecepatan, sisa waktu, dan tombol Batal. Berkas tetap di daftar
@@ -61,7 +64,7 @@ uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 
 ## Cara menggunakan
 
-1. Unduh **MultiMuse-v2.9.5.apk** dari halaman Releases, lalu pasang
+1. Unduh **MultiMuse-v2.9.6.apk** dari halaman Releases, lalu pasang
    di HP Android kamu.
 2. Buka Multi Muse dan buat profil pertama, misalnya beri nama
    sesuai akunnya.
