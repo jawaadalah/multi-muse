@@ -6,7 +6,7 @@
 
 **Browser Privat Muse** — satu aplikasi untuk banyak akun muse.ai, tiap akun punya ruangnya sendiri.
 
-![Version](https://img.shields.io/badge/version-2.8.4-1F6FEB?style=for-the-badge&labelColor=0A1931)
+![Version](https://img.shields.io/badge/version-2.9.3-1F6FEB?style=for-the-badge&labelColor=0A1931)
 ![Android](https://img.shields.io/badge/Android-7.0%2B-1F6FEB?style=for-the-badge&labelColor=0A1931)
 ![by Jawaadalah](https://img.shields.io/badge/by-Jawaadalah-1F6FEB?style=for-the-badge&labelColor=0A1931)
 
@@ -19,7 +19,7 @@
 ## Unduh
 
 APK terbaru ada di [Releases](https://github.com/jawaadalah/multi-muse/releases):
-**MultiMuse-v2.8.4.apk**. Pasang menimpa versi sebelumnya tanpa
+**MultiMuse-v2.9.3.apk**. Pasang menimpa versi sebelumnya tanpa
 uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 
 ## Fungsi & manfaat
@@ -40,8 +40,18 @@ uninstall — profil, sesi login, dan unduhanmu tetap utuh.
   langsung dibuka ke installer dari daftar Unduhan.
 - **Kenali profilmu sekilas.** Beri nama dan foto berbeda untuk tiap
   profil, semat yang paling sering dipakai, dan cari profil dengan
-  cepat dari drawer. Indikator Aktif/Hangat/Dingin menunjukkan
-  profil mana yang sedang berjalan.
+  cepat dari drawer. Inisial avatar tidak pernah dobel — profil
+  bernama mirip otomatis dibedakan — dan tiap profil punya warna
+  serta pola avatarnya sendiri. Indikator Aktif/Hangat/Dingin
+  menunjukkan profil mana yang sedang berjalan.
+- **Privasi lebih terjaga.** Lokasi perangkat tidak pernah diberikan
+  ke halaman, dan Blokir WebRTC (menyala sejak awal di Settings)
+  mencegah IP lokal WiFi/HP-mu bocor ke halaman web, sementara chat,
+  login, dan unduhan tetap berjalan normal.
+- **Tetap stabil saat jaringan goyang.** Gangguan sesaat dicoba
+  ulang otomatis sebelum layar error tampil, halaman dari cache
+  tetap bisa dibuka saat offline, dan unduhan yang putus di tengah
+  dicoba lagi sendiri.
 - **Nyaman dipakai harian.** 6 bahasa (Indonesia, English, Español,
   Português, Türkçe, Tiếng Việt), 5 tema warna, tampilan fullscreen,
   cari teks di halaman, zoom teks per profil, dan kunci aplikasi
@@ -49,7 +59,7 @@ uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 
 ## Cara menggunakan
 
-1. Unduh **MultiMuse-v2.8.4.apk** dari halaman Releases, lalu pasang
+1. Unduh **MultiMuse-v2.9.3.apk** dari halaman Releases, lalu pasang
    di HP Android kamu.
 2. Buka Multi Muse dan buat profil pertama, misalnya beri nama
    sesuai akunnya.
@@ -63,5 +73,5 @@ uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 7. Berkas yang diunduh dari halaman mana pun masuk ke daftar
    **Unduhan** dan folder `Download/Multi Muse`; dari sana berkas
    bisa dibuka, dibagikan, atau disimpan ulang ke HP.
-8. Atur bahasa, tema, mode baterai, dan kunci aplikasi di
-   **Settings** sesuai seleramu.
+8. Atur bahasa, tema, mode baterai, Blokir WebRTC, dan kunci
+   aplikasi di **Settings** sesuai seleramu.

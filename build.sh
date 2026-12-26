@@ -1,28 +1,17 @@
 #!/bin/bash
-# Pralume Vault Browser — build manual Java + aapt2/d8 (toolchain terbukti di mesin ini).
-# Keystore RSA 4096 dibuat sekali di build/ dan TIDAK boleh diupload ke repo publik.
+# Multi Muse — build manual Java + aapt2/d8.
+# Butuh JDK 17+ di PATH dan Android SDK (ANDROID_HOME) dengan
+# build-tools 34.0.0 + platform android-34.
+# Keystore RSA 4096 dibuat sekali di build/ dan tidak ikut repo.
 set -e
-# Toolchain: JDK 17 + Android SDK platform 34 + build-tools 34.0.0.
-# Atur TC (folder berisi jdk/ dan sdk/) atau ANDROID_HOME/ANDROID_SDK_ROOT.
-if [ -n "$TC" ]; then
-  export JAVA_HOME="${JAVA_HOME:-$TC/jdk}"
-  BT="$TC/sdk/build-tools/34.0.0"
-  AJAR="$TC/sdk/platforms/android-34/android.jar"
-elif [ -n "$ANDROID_HOME" ]; then
-  BT="$ANDROID_HOME/build-tools/34.0.0"
-  AJAR="$ANDROID_HOME/platforms/android-34/android.jar"
-elif [ -n "$ANDROID_SDK_ROOT" ]; then
-  BT="$ANDROID_SDK_ROOT/build-tools/34.0.0"
-  AJAR="$ANDROID_SDK_ROOT/platforms/android-34/android.jar"
-else
-  echo "Atur TC atau ANDROID_HOME ke lokasi JDK 17 + Android SDK 34." >&2
-  exit 1
+SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+if [ -z "$SDK_ROOT" ]; then
+  echo "ANDROID_HOME belum diatur" >&2; exit 1
 fi
-if [ -n "$JAVA_HOME" ]; then
-  export PATH="$JAVA_HOME/bin:$PATH"
-fi
+BT="$SDK_ROOT/build-tools/34.0.0"
+AJAR="$SDK_ROOT/platforms/android-34/android.jar"
 cd "$(dirname "$0")"
-OUT_APK="MultiMuse-v2.8.4.apk"
+OUT_APK="MultiMuse-v2.9.3.apk"
 
 # --- unit test NavigationPolicy (murni JVM) ---
 mkdir -p build/test-classes
@@ -32,7 +21,7 @@ javac -encoding UTF-8 --release 11 -d build/test-classes \
 java -cp build/test-classes app.pralume.vault.web.NavigationPolicyTest
 
 # --- gerbang brand/batas: tidak boleh ada penanda terlarang di source ---
-if grep -RInE "addJavascriptInterface|FLAG_SECURE|setUserAgentString|FF7A[1]A|E066[0]F" src/ res/ ; then
+if grep -RInE "addJavascriptInterface|FLAG_SECURE|setUserAgentString|FF7A1A|E0660F" src/ res/ ; then
   echo "GERBANG GAGAL: penanda terlarang ditemukan di src/" >&2; exit 1
 fi
 echo "gerbang batas: bersih"
