@@ -2714,7 +2714,10 @@ public class MainActivity extends Activity {
 
     private void showChangelog() {
         String text =
-                "v2.9.5 — Warna status profil\n"
+                "v2.9.6 — Fix putar video\n"
+                + "• Video lama yang macet loading sekarang bisa "
+                + "berputar dan layar penuh\n\n"
+                + "v2.9.5 — Warna status profil\n"
                 + "• Cincin dan titik avatar: hijau Aktif, kuning "
                 + "Hangat, abu-biru Dingin\n\n"
                 + "v2.9.4 — Unduhan tidak otomatis ke HP\n"
@@ -4004,6 +4007,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (browserVisible && currentSession != null
+                && currentSession.engine.isFullscreenVideo()) {
+            currentSession.engine.hideFullscreenVideo();
+            return;
+        }
         if (lockOverlay != null) {
             moveTaskToBack(true);
             return;
