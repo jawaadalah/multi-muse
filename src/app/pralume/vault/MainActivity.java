@@ -964,7 +964,8 @@ public class MainActivity extends Activity {
             statuses.put(profile.id, new ProfileListView.Status(
                     sessionStatusLabel(profile),
                     settings.profileLastOpenedAt(profile.id),
-                    settings.profilePinned(profile.id)));
+                    settings.profilePinned(profile.id),
+                    sessionStatusKind(profile)));
         }
         View view;
         try {
@@ -1015,6 +1016,20 @@ public class MainActivity extends Activity {
     }
 
     /** Label status sesi: ● Aktif / ◐ Hangat / ○ Dingin. */
+    /** Jenis status sesi: aktif / hangat / dingin untuk warna indikator. */
+    private int sessionStatusKind(Profile profile) {
+        if (profile != null && currentSession != null
+                && currentProfile != null
+                && profile.id.equals(currentProfile.id)
+                && sessions.containsKey(profile.id)) {
+            return Theme.STATUS_ACTIVE;
+        }
+        if (profile != null && sessions.containsKey(profile.id)) {
+            return Theme.STATUS_WARM;
+        }
+        return Theme.STATUS_COLD;
+    }
+
     private String sessionStatusLabel(Profile profile) {
         if (profile == null) {
             return "○ " + Lang.t(this, "Dingin");
@@ -2272,27 +2287,30 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(Theme.dp(this, 12), Theme.dp(this, 10),
                 Theme.dp(this, 12), Theme.dp(this, 10));
+        int statusKind = sessionStatusKind(profile);
         row.setBackground(Theme.clickableEdge(this,
                 active ? Theme.SURFACE_UP : Theme.SURFACE, 16,
-                active ? Theme.ACCENT : Theme.LINE));
+                active ? Theme.statusColor(Theme.STATUS_ACTIVE)
+                        : Theme.LINE));
         Theme.applyTouchPress(row);
         row.setMinimumHeight(Theme.dp(this, 60));
         row.addView(Theme.avatar(this, profile.label, avatarInitials,
-                avatarPattern, 40, avatarColor, loadAvatarBitmap(profile)));
+                avatarPattern, 40, avatarColor, loadAvatarBitmap(profile),
+                statusKind));
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams textsLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         textsLp.leftMargin = Theme.dp(this, 12);
         texts.addView(Theme.text(this, profile.label, 16,
-                active ? Theme.ACCENT : Theme.TEXT, active));
-        int statusColor = active ? Theme.ACCENT
-                : sessions.containsKey(profile.id) ? 0xFF22D3EE : Theme.MUTED;
+                active ? Theme.statusColor(Theme.STATUS_ACTIVE)
+                        : Theme.TEXT, active));
+        int statusColor = Theme.statusColor(statusKind);
         texts.addView(Theme.text(this,
                 sessionStatusLabel(profile) + "  ·  " + profile.code()
                         + (settings.profilePinned(profile.id)
                                 ? "  ·  " + Lang.t(this, "Disematkan") : ""),
-                12, statusColor, active));
+                12, statusColor, statusKind != Theme.STATUS_COLD));
         row.addView(texts, textsLp);
         row.setContentDescription(profile.label + ", "
                 + sessionStatusLabel(profile));
@@ -2498,12 +2516,10 @@ public class MainActivity extends Activity {
             currentSession.engine.pause();
         }
         // Berkas lama yang tersimpan generik "unduhan" tanpa ekstensi
-        // diperbaiki namanya dari isi berkasnya sebelum daftar tampil;
-        // salinan bernama benar ikut disimpan ke Download/Multi Muse
-        // (tanpa duplikat, diam bila sudah ada).
-        for (File repaired : repairDownloadFileNames(profile)) {
-            saveDownloadToPhone(profile, repaired, true, true);
-        }
+        // diperbaiki namanya dari isi berkasnya sebelum daftar tampil.
+        // Tidak disalin ke HP otomatis: penyalinan ke Download/Multi
+        // Muse hanya terjadi saat user menekan Simpan ke HP.
+        repairDownloadFileNames(profile);
         List<DownloadsView.ActiveDownload> active = new ArrayList<>();
         for (ActiveDownload item : activeDownloads.values()) {
             if (profile.id.equals(item.profileId)) {
@@ -2533,7 +2549,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onSaveToPhone(File f) {
-                saveDownloadToPhone(profile, f, true);
+                saveDownloadToPhone(profile, f);
             }
 
             @Override
@@ -2698,7 +2714,14 @@ public class MainActivity extends Activity {
 
     private void showChangelog() {
         String text =
-                "v2.9.3 — Avatar profil anti-duplikat\n"
+                "v2.9.5 — Warna status profil\n"
+                + "• Cincin dan titik avatar: hijau Aktif, kuning "
+                + "Hangat, abu-biru Dingin\n\n"
+                + "v2.9.4 — Unduhan tidak otomatis ke HP\n"
+                + "• Berkas selesai unduh tetap di daftar Unduhan; "
+                + "salinan ke Download/Multi Muse hanya saat kamu "
+                + "menekan Simpan ke HP\n\n"
+                + "v2.9.3 — Avatar profil anti-duplikat\n"
                 + "• Inisial tabrakan otomatis dibedakan dari nama "
                 + "(Almurup06 jadi A6, Almurup02 jadi A2)\n"
                 + "• Tiap profil pola latar avatar unik selain warna\n\n"
@@ -2735,7 +2758,8 @@ public class MainActivity extends Activity {
                 + "• Berkas lama bernama generik diperbaiki otomatis saat "
                 + "daftar Unduhan dibuka; APK lama diberi nama label + "
                 + "versi dari dalam paketnya dan salinan bernama benar "
-                + "disimpan ke Download/Multi Muse tanpa duplikat\n"
+                + "disimpan ke Download/Multi Muse saat kamu menekan "
+                + "Simpan ke HP\n"
                 + "• Kartu unduhan berjalan menampilkan kecepatan + sisa "
                 + "waktu dan tombol Batal; berkas sebagian dibersihkan\n"
                 + "• Buka berkas .apk langsung ke installer sistem, "
@@ -2758,7 +2782,7 @@ public class MainActivity extends Activity {
                 + "hanya saat mengunduh, jadi berkas berlogin tidak "
                 + "ditolak server; cookie tidak disimpan/ditampilkan\n"
                 + "• Unduhan blob: dan data: dari halaman kini didukung\n"
-                + "• Hasil unduhan disalin ke folder Download/Multi Muse "
+                + "• Hasil unduhan bisa disalin ke folder Download/Multi Muse "
                 + "di HP, terlihat di File Manager; tombol Simpan ke HP "
                 + "di daftar Unduhan untuk berkas lama\n"
                 + "• User-Agent unduhan diteruskan apa adanya, nama "
@@ -3164,7 +3188,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Selesai: salin ke Download/Multi Muse agar terlihat di File Manager HP. */
+    /**
+     * Selesai: berkas tetap di folder unduhan profil aplikasi.
+     * TIDAK disalin otomatis ke HP; user menekan Simpan ke HP di
+     * daftar Unduhan bila ingin salinannya di Download/Multi Muse.
+     */
     private void finishDownload(Profile profile, ActiveDownload item, File file) {
         activeDownloads.remove(item.key);
         item.partialFile = null;
@@ -3172,7 +3200,10 @@ public class MainActivity extends Activity {
             item.fileName = file.getName();
         }
         refreshDownloadsIfVisible(profile.id, true);
-        saveDownloadToPhone(profile, file, false);
+        toast(Lang.t(this, "Unduhan selesai") + ": " + item.fileName
+                + ". " + Lang.t(this,
+                        "Ketuk Simpan ke HP untuk menyalinnya ke Download."));
+        notifyDownload(profile, item.fileName, true);
     }
 
     private void failDownload(Profile profile, ActiveDownload item, String msg) {
@@ -3390,39 +3421,24 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void saveDownloadToPhone(Profile profile, File file,
-                                     boolean fromButton) {
-        saveDownloadToPhone(profile, file, fromButton, false);
-    }
-
-    private void saveDownloadToPhone(Profile profile, File file,
-                                     boolean fromButton,
-                                     boolean silentIfAlreadySaved) {
+    /**
+     * Salin ke HP HANYA atas klik Simpan ke HP oleh user di daftar
+     * Unduhan. Tidak ada jalur otomatis yang memanggil ini.
+     */
+    private void saveDownloadToPhone(Profile profile, File file) {
         requestStoragePermissionIfNeeded();
         Thread t = new Thread(() -> {
             boolean[] alreadySaved = new boolean[1];
             String savedName = exportToPublicDownloads(file, alreadySaved);
             runOnUiThread(() -> {
                 if (savedName != null) {
-                    if (!(alreadySaved[0] && silentIfAlreadySaved)) {
-                        toast(Lang.t(MainActivity.this, alreadySaved[0]
-                                ? "Sudah ada di Download/Multi Muse"
-                                : "Tersimpan di Download/Multi Muse")
-                                + ": " + savedName);
-                    }
-                    if (!fromButton) {
-                        notifyDownload(profile, savedName, true);
-                    }
+                    toast(Lang.t(MainActivity.this, alreadySaved[0]
+                            ? "Sudah ada di Download/Multi Muse"
+                            : "Tersimpan di Download/Multi Muse")
+                            + ": " + savedName);
                 } else {
-                    if (!silentIfAlreadySaved) {
-                        toast("Tersimpan di folder profil aplikasi: "
-                                + file.getName()
-                                + ". Ketuk Simpan ke HP di daftar Unduhan "
-                                + "untuk menyalinnya ke Download.");
-                    }
-                    if (!fromButton) {
-                        notifyDownload(profile, file.getName(), true);
-                    }
+                    toast("Gagal menyalin ke Download: " + file.getName()
+                            + ". Berkas tetap aman di daftar Unduhan.");
                 }
             });
         }, "pralume-export-download");
