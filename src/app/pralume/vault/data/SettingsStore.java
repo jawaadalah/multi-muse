@@ -22,6 +22,7 @@ public class SettingsStore {
 
     private static final String KEY_APP_LOCK = "app_lock_enabled";
     private static final String KEY_META_LOGIN = "meta_login_allowed";
+    private static final String KEY_BLOCK_WEBRTC = "block_webrtc";
     private static final String KEY_DOMAIN_LOG_ENABLED = "domain_log_enabled";
     private static final String KEY_DOMAIN_LOG = "domain_log";
     private static final String KEY_ACTIVE_PROFILE = "active_profile_id";
@@ -71,6 +72,25 @@ public class SettingsStore {
 
     public void setMetaLoginAllowed(boolean allowed) {
         prefs.edit().putBoolean(KEY_META_LOGIN, allowed).apply();
+    }
+
+    /**
+     * Blokir WebRTC agar IP lokal WiFi/HP tidak bocor ke halaman lewat
+     * kandidat ICE. Default menyala (terblokir); matikan hanya bila
+     * panggilan suara/video di halaman web benar-benar dibutuhkan.
+     * IP publik tetap terlihat situs apa adanya -- ini bukan proxy
+     * dan bukan penyembunyi IP.
+     */
+    public boolean blockWebRtc() {
+        try {
+            return prefs.getBoolean(KEY_BLOCK_WEBRTC, true);
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    public void setBlockWebRtc(boolean block) {
+        prefs.edit().putBoolean(KEY_BLOCK_WEBRTC, block).apply();
     }
 
     /** Catat nama host yang dikunjungi. Default mati. */
