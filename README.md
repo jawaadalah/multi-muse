@@ -6,7 +6,7 @@
 
 **Browser Privat Muse** — satu aplikasi untuk banyak akun muse.ai, tiap akun punya ruangnya sendiri.
 
-![Version](https://img.shields.io/badge/version-2.9.3-1F6FEB?style=for-the-badge&labelColor=0A1931)
+![Version](https://img.shields.io/badge/version-2.9.5-1F6FEB?style=for-the-badge&labelColor=0A1931)
 ![Android](https://img.shields.io/badge/Android-7.0%2B-1F6FEB?style=for-the-badge&labelColor=0A1931)
 ![by Jawaadalah](https://img.shields.io/badge/by-Jawaadalah-1F6FEB?style=for-the-badge&labelColor=0A1931)
 
@@ -19,7 +19,7 @@
 ## Unduh
 
 APK terbaru ada di [Releases](https://github.com/jawaadalah/multi-muse/releases):
-**MultiMuse-v2.9.3.apk**. Pasang menimpa versi sebelumnya tanpa
+**MultiMuse-v2.9.5.apk**. Pasang menimpa versi sebelumnya tanpa
 uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 
 ## Fungsi & manfaat
@@ -35,15 +35,17 @@ uninstall — profil, sesi login, dan unduhanmu tetap utuh.
   Irit, Seimbang, dan Performa yang bisa dipilih sesuai kebutuhan.
 - **Unduhan yang beres.** Berkas yang kamu unduh tersimpan dengan
   nama aslinya dan ekstensi yang benar, lengkap dengan progres,
-  kecepatan, sisa waktu, dan tombol Batal. Hasilnya juga tersalin ke
-  folder `Download/Multi Muse` di HP, dan berkas `.apk` bisa
-  langsung dibuka ke installer dari daftar Unduhan.
+  kecepatan, sisa waktu, dan tombol Batal. Berkas tetap di daftar
+  Unduhan sampai kamu menekan **Simpan ke HP** untuk menyalinnya ke
+  folder `Download/Multi Muse`, dan berkas `.apk` bisa langsung
+  dibuka ke installer dari daftar Unduhan.
 - **Kenali profilmu sekilas.** Beri nama dan foto berbeda untuk tiap
   profil, semat yang paling sering dipakai, dan cari profil dengan
   cepat dari drawer. Inisial avatar tidak pernah dobel — profil
   bernama mirip otomatis dibedakan — dan tiap profil punya warna
-  serta pola avatarnya sendiri. Indikator Aktif/Hangat/Dingin
-  menunjukkan profil mana yang sedang berjalan.
+  serta pola avatarnya sendiri. Cincin dan titik status avatar
+  berwarna hijau untuk profil Aktif, kuning untuk Hangat, dan
+  abu-biru untuk Dingin, jadi keadaan tiap profil terbaca sekilas.
 - **Privasi lebih terjaga.** Lokasi perangkat tidak pernah diberikan
   ke halaman, dan Blokir WebRTC (menyala sejak awal di Settings)
   mencegah IP lokal WiFi/HP-mu bocor ke halaman web, sementara chat,
@@ -59,7 +61,7 @@ uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 
 ## Cara menggunakan
 
-1. Unduh **MultiMuse-v2.9.3.apk** dari halaman Releases, lalu pasang
+1. Unduh **MultiMuse-v2.9.5.apk** dari halaman Releases, lalu pasang
    di HP Android kamu.
 2. Buka Multi Muse dan buat profil pertama, misalnya beri nama
    sesuai akunnya.
@@ -71,7 +73,8 @@ uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 6. Tekan lama sebuah profil untuk mengganti nama, memasang foto,
    menyematkan, atau menghapus profil itu.
 7. Berkas yang diunduh dari halaman mana pun masuk ke daftar
-   **Unduhan** dan folder `Download/Multi Muse`; dari sana berkas
-   bisa dibuka, dibagikan, atau disimpan ulang ke HP.
+   **Unduhan**; dari sana berkas bisa dibuka atau dibagikan, dan
+   tekan **Simpan ke HP** bila ingin salinannya di folder
+   `Download/Multi Muse`.
 8. Atur bahasa, tema, mode baterai, Blokir WebRTC, dan kunci
    aplikasi di **Settings** sesuai seleramu.
