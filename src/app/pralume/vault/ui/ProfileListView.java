@@ -50,11 +50,19 @@ public final class ProfileListView {
         public final String label;
         public final long lastOpenedAt;
         public final boolean pinned;
+        /** Theme.STATUS_COLD / STATUS_WARM / STATUS_ACTIVE. */
+        public final int kind;
 
         public Status(String label, long lastOpenedAt, boolean pinned) {
+            this(label, lastOpenedAt, pinned, Theme.STATUS_COLD);
+        }
+
+        public Status(String label, long lastOpenedAt, boolean pinned,
+                      int kind) {
             this.label = label;
             this.lastOpenedAt = lastOpenedAt;
             this.pinned = pinned;
+            this.kind = kind;
         }
     }
 
@@ -236,8 +244,10 @@ public final class ProfileListView {
         LinearLayout card = Theme.card(ctx);
         // Kartu flat yang bisa diketuk: umpan balik hanya garis tepi
         // menebal/beraksen; profil aktif tepinya aksen permanen.
+        int statusKind = status == null ? Theme.STATUS_COLD : status.kind;
         card.setBackground(Theme.clickableEdge(ctx, Theme.SURFACE, 24,
-                active ? Theme.ACCENT : Theme.LINE));
+                active ? Theme.statusColor(Theme.STATUS_ACTIVE)
+                        : Theme.LINE));
         Theme.applyTouchPress(card);
         card.setContentDescription(p.label);
 
@@ -245,7 +255,8 @@ public final class ProfileListView {
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(Theme.avatar(ctx, p.label, avatarInitials,
-                avatarPattern, 48, avatarColor, loadAvatar(ctx, p)));
+                avatarPattern, 48, avatarColor, loadAvatar(ctx, p),
+                statusKind));
         LinearLayout headTexts = new LinearLayout(ctx);
         headTexts.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams headTextsLp = new LinearLayout.LayoutParams(
@@ -262,7 +273,8 @@ public final class ProfileListView {
                                 .format(new Date(status.lastOpenedAt));
         headTexts.addView(Theme.text(ctx,
                 statusLabel + "  ·  " + p.code() + "  ·  " + lastOpened,
-                12, active ? Theme.ACCENT : Theme.MUTED, active));
+                12, Theme.statusColor(statusKind),
+                statusKind != Theme.STATUS_COLD));
         head.addView(headTexts, headTextsLp);
         boolean pinned = status != null && status.pinned;
         Button pin = Theme.button(ctx,

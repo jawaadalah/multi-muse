@@ -334,6 +334,23 @@ public final class Theme {
         return AVATAR_COLORS[Math.floorMod(h, AVATAR_COLORS.length)];
     }
 
+    /** Jenis status sesi profil untuk warna indikator avatar. */
+    public static final int STATUS_COLD = 0;
+    public static final int STATUS_WARM = 1;
+    public static final int STATUS_ACTIVE = 2;
+
+    /** Aktif hijau, Hangat kuning, Dingin abu-biru redup. */
+    public static int statusColor(int statusKind) {
+        switch (statusKind) {
+            case STATUS_ACTIVE:
+                return 0xFF22C55E;
+            case STATUS_WARM:
+                return 0xFFFACC15;
+            default:
+                return 0xFF64748B;
+        }
+    }
+
     /** Inisial dasar satu nama (belum anti-duplikat). */
     public static String initialsFor(String label) {
         String clean = label == null ? "" : label.trim();
@@ -534,11 +551,15 @@ public final class Theme {
         private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         AvatarDrawable(int color, int pattern) {
+            this(color, pattern, lighten(color, 0.35f));
+        }
+
+        AvatarDrawable(int color, int pattern, int strokeColor) {
             this.color = color;
             this.pattern = pattern;
             fill.setColor(color);
             fill.setStyle(Paint.Style.FILL);
-            stroke.setColor(lighten(color, 0.35f));
+            stroke.setColor(strokeColor);
             stroke.setStyle(Paint.Style.STROKE);
         }
 
@@ -548,7 +569,7 @@ public final class Theme {
             android.graphics.RectF bounds = new android.graphics.RectF(b);
             canvas.drawOval(bounds, fill);
             drawAvatarPattern(canvas, bounds, pattern, color);
-            stroke.setStrokeWidth(Math.max(1.5f, bounds.width() * 0.03f));
+            stroke.setStrokeWidth(Math.max(2f, bounds.width() * 0.055f));
             android.graphics.RectF inset = new android.graphics.RectF(bounds);
             float half = stroke.getStrokeWidth() / 2f;
             inset.inset(half, half);
@@ -656,6 +677,56 @@ public final class Theme {
         t.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp)));
         t.setContentDescription(clean);
         return t;
+    }
+
+    /**
+     * Avatar identitas + indikator status profesional: cincin dan
+     * titik status di kanan bawah berwarna hijau (Aktif), kuning
+     * (Hangat), atau abu-biru (Dingin). Warna/pola/inisial identitas
+     * profil tetap dipertahankan agar profil tetap dikenali.
+     */
+    public static View avatar(Context ctx, String label, String initials,
+                              int pattern, int sizeDp, int color,
+                              android.graphics.Bitmap photo, int statusKind) {
+        int status = statusColor(statusKind);
+        View base;
+        if (photo != null && !photo.isRecycled()) {
+            base = avatar(ctx, label, initials, pattern, sizeDp, color, photo);
+            GradientDrawable ring = new GradientDrawable();
+            ring.setShape(GradientDrawable.OVAL);
+            ring.setColor(android.graphics.Color.TRANSPARENT);
+            ring.setStroke(Math.max(2, dp(ctx, 2.5f)), status);
+            base.setForeground(ring);
+        } else {
+            TextView t = new TextView(ctx);
+            t.setText(initials == null || initials.isEmpty() ? "?" : initials);
+            t.setTextColor(Color.WHITE);
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeDp >= 48 ? 17 : 14);
+            t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            t.setGravity(Gravity.CENTER);
+            t.setBackground(new AvatarDrawable(color, pattern, status));
+            t.setContentDescription(label == null ? "" : label.trim());
+            base = t;
+        }
+        android.widget.FrameLayout wrap = new android.widget.FrameLayout(ctx);
+        wrap.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(ctx, sizeDp), dp(ctx, sizeDp)));
+        wrap.addView(base, new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
+        View dot = new View(ctx);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(status);
+        dotBg.setStroke(Math.max(2, dp(ctx, 2f)), BG);
+        dot.setBackground(dotBg);
+        int dotSize = dp(ctx, sizeDp >= 48 ? 15 : 13);
+        android.widget.FrameLayout.LayoutParams dotLp =
+                new android.widget.FrameLayout.LayoutParams(dotSize, dotSize);
+        dotLp.gravity = Gravity.BOTTOM | Gravity.END;
+        wrap.addView(dot, dotLp);
+        wrap.setContentDescription(label);
+        return wrap;
     }
 
     /** Logo aplikasi sebagai ImageView (ikon launcher yang sama). */

@@ -604,6 +604,16 @@ public final class Lang {
                 "Permita que o Multi Muse instale aplicativos e toque em Abrir novamente.",
                 "Multi Muse uygulamasının uygulama yüklemesine izin verin, sonra tekrar Aç'a dokunun.",
                 "Hãy cho phép Multi Muse cài đặt ứng dụng, rồi chạm Mở lại.");
+        put(m, "Unduhan selesai",
+                "Download finished", "Descarga finalizada",
+                "Download concluído", "İndirme tamamlandı",
+                "Tải xuống hoàn tất");
+        put(m, "Ketuk Simpan ke HP untuk menyalinnya ke Download.",
+                "Tap Save to phone to copy it to Download.",
+                "Toca Guardar en el teléfono para copiarlo a Descargas.",
+                "Toque em Salvar no celular para copiar para Downloads.",
+                "Download klasörüne kopyalamak için Telefona kaydet'e dokun.",
+                "Chạm Lưu vào điện thoại để sao chép vào Download.");
         put(m, "Simpan ke HP",
                 "Save to phone", "Guardar en el teléfono", "Salvar no celular",
                 "Telefona kaydet", "Lưu vào điện thoại");
