@@ -138,6 +138,13 @@ public class MainActivity extends Activity {
         TextView errorText;
         String lastErrorUrl;
         boolean started;
+        int lastProgress = -1;
+        Runnable findRunnable;
+        int loadRetryCount;
+        Runnable loadRetryRunnable;
+        Runnable loadWatchdogRunnable;
+        long lastProgressAt;
+        boolean slowToastShown;
     }
 
     private static final class ActiveDownload {
@@ -169,6 +176,10 @@ public class MainActivity extends Activity {
     private final Handler prewarmHandler = new Handler(Looper.getMainLooper());
     private Runnable prewarmRunnable;
     private long lastManualSwitchAt = 0;
+    private int cachedWarmLimit = -1;
+    private long cachedWarmLimitAt = 0;
+    private final java.util.Map<String, String> repairedDownloadSignatures =
+            new java.util.HashMap<>();
 
     private int drawerWidth;
     private boolean lockPromptInFlight = false;
@@ -241,7 +252,9 @@ public class MainActivity extends Activity {
         captureIntent(getIntent());
         autoOpenPending = settings.autoOpenLast();
         registerNetworkCallback();
-        updateDynamicShortcuts();
+        // Shortcut ikon tidak menghalangi frame pertama: bangun sesudah
+        // layar awal tampil (dekode avatar + IPC ShortcutManager).
+        root.postDelayed(this::updateDynamicShortcuts, 1500);
 
         // Anti force-close: kegagalan membangun layar awal / kunci aplikasi
         // ditampilkan sebagai layar kesalahan yang bisa di-screenshot,
@@ -379,7 +392,10 @@ public class MainActivity extends Activity {
             if (manager == null) {
                 return;
             }
-            List<Profile> profiles = sortedProfiles(safeProfiles());
+            List<Profile> allProfiles = safeProfiles();
+            java.util.Map<String, String> shortcutInitials =
+                    avatarInitialsByProfile(allProfiles);
+            List<Profile> profiles = sortedProfiles(allProfiles);
             List<ShortcutInfo> shortcuts = new ArrayList<>();
             for (Profile profile : profiles) {
                 if (shortcuts.size() >= 4) {
@@ -389,12 +405,19 @@ public class MainActivity extends Activity {
                 intent.setAction(Intent.ACTION_VIEW);
                 intent.putExtra(EXTRA_PROFILE_ID, profile.id);
                 android.graphics.Bitmap photo = loadAvatarBitmap(profile);
+                String initials = shortcutInitials.get(profile.id);
+                int rank = profileRank(profile, allProfiles);
+                android.graphics.Bitmap iconBitmap = photo != null ? photo
+                        : Theme.avatarBitmap(
+                                initials == null
+                                        ? Theme.initialsFor(profile.label)
+                                        : initials,
+                                Theme.avatarColorForIndex(rank),
+                                Theme.avatarPatternForIndex(rank), 192);
                 shortcuts.add(new ShortcutInfo.Builder(this, "profile_" + profile.id)
                         .setShortLabel(profile.label)
                         .setLongLabel(profile.label + " · " + profile.code())
-                        .setIcon(photo != null
-                                ? Icon.createWithBitmap(photo)
-                                : Icon.createWithResource(this, R.mipmap.ic_launcher))
+                        .setIcon(Icon.createWithBitmap(iconBitmap))
                         .setIntent(intent)
                         .build());
             }
@@ -409,25 +432,76 @@ public class MainActivity extends Activity {
         if (profiles != null) {
             sorted.addAll(profiles);
         }
+        // Baca prefs sekali per profil, bukan tiap perbandingan sortir.
+        java.util.Map<String, Boolean> pinned = new java.util.HashMap<>();
+        java.util.Map<String, Long> lastOpened = new java.util.HashMap<>();
+        for (Profile profile : sorted) {
+            pinned.put(profile.id, settings.profilePinned(profile.id));
+            lastOpened.put(profile.id,
+                    settings.profileLastOpenedAt(profile.id));
+        }
         Collections.sort(sorted, Comparator
-                .comparing((Profile profile) -> !settings.profilePinned(profile.id))
+                .comparing((Profile profile) ->
+                        !Boolean.TRUE.equals(pinned.get(profile.id)))
                 .thenComparing(Comparator.comparingLong(
-                        (Profile profile) -> settings.profileLastOpenedAt(profile.id))
-                        .reversed())
+                        (Profile profile) -> {
+                            Long v = lastOpened.get(profile.id);
+                            return v == null ? 0L : v;
+                        }).reversed())
                 .thenComparingLong(profile -> profile.createdAt));
         return sorted;
     }
 
     /** Warna avatar unik menurut urutan buat profil (stabil, maks 10 unik). */
     private int profileAvatarColor(Profile profile, List<Profile> all) {
-        List<Profile> byCreated = new ArrayList<>(all);
-        Collections.sort(byCreated, Comparator.comparingLong(p -> p.createdAt));
-        for (int i = 0; i < byCreated.size(); i++) {
-            if (byCreated.get(i).id.equals(profile.id)) {
-                return Theme.avatarColorForIndex(i);
+        // Peringkat urutan buat dalam satu lintasan (tanpa sortir ulang
+        // untuk tiap baris drawer/daftar).
+        int rank = 0;
+        boolean found = false;
+        for (Profile other : all) {
+            if (other.id.equals(profile.id)) {
+                found = true;
+            } else if (other.createdAt < profile.createdAt
+                    || (other.createdAt == profile.createdAt
+                            && other.id.compareTo(profile.id) < 0)) {
+                rank++;
             }
         }
-        return Theme.avatarColor(profile.id);
+        return found ? Theme.avatarColorForIndex(rank)
+                : Theme.avatarColor(profile.id);
+    }
+
+    /** Inisial anti-duplikat per profil (urutan buat stabil). */
+    private java.util.Map<String, String> avatarInitialsByProfile(
+            List<Profile> profiles) {
+        List<Profile> byCreated = new ArrayList<>(profiles);
+        Collections.sort(byCreated, Comparator
+                .comparingLong((Profile profile) -> profile.createdAt)
+                .thenComparing(profile -> profile.id));
+        List<String> labels = new ArrayList<>();
+        for (Profile profile : byCreated) {
+            labels.add(profile.label);
+        }
+        List<String> initials = Theme.uniqueInitials(labels);
+        java.util.Map<String, String> map = new java.util.HashMap<>();
+        for (int i = 0; i < byCreated.size(); i++) {
+            map.put(byCreated.get(i).id, initials.get(i));
+        }
+        return map;
+    }
+
+    /** Peringkat urutan buat profil (untuk warna + pola avatar). */
+    private int profileRank(Profile profile, List<Profile> all) {
+        int rank = 0;
+        for (Profile other : all) {
+            if (!other.id.equals(profile.id)
+                    && (other.createdAt < profile.createdAt
+                            || (other.createdAt == profile.createdAt
+                                    && other.id.compareTo(profile.id) < 0))) {
+                rank++;
+            }
+        }
+        return rank;
     }
 
     /** Menu cepat tekan lama profil: buka/semat/edit/unduhan/riwayat/hapus. */
@@ -547,10 +621,8 @@ public class MainActivity extends Activity {
     /** Muat foto profil tersimpan, atau null bila belum dipilih. */
     private android.graphics.Bitmap loadAvatarBitmap(Profile profile) {
         try {
-            File file = ProfileRepository.avatarFile(this, profile.id);
-            if (file.isFile()) {
-                return android.graphics.BitmapFactory.decodeFile(file.getPath());
-            }
+            return Theme.cachedAvatar(
+                    ProfileRepository.avatarFile(this, profile.id));
         } catch (Throwable ignored) {
         }
         return null;
@@ -668,7 +740,12 @@ public class MainActivity extends Activity {
         openProfile(target);
     }
 
-    /** Muat ulang otomatis halaman gagal saat koneksi kembali. */
+    /**
+     * Jaringan stabil: callback jaringan bawaan (satu jaringan aktif,
+     * bukan tiap antarmuka), mode cache WebView mengikuti keadaan
+     * online/offline, dan halaman error dimuat ulang sesudah koneksi
+     * kembali dengan jeda singkat agar jaringan sempat stabil.
+     */
     private void registerNetworkCallback() {
         try {
             ConnectivityManager cm = (ConnectivityManager)
@@ -680,23 +757,48 @@ public class MainActivity extends Activity {
                 @Override
                 public void onAvailable(Network network) {
                     root.post(() -> {
-                        if (browserVisible && currentSession != null
-                                && currentSession.errorOverlay != null
-                                && currentSession.errorOverlay.getVisibility()
-                                        == View.VISIBLE) {
-                            hideSessionError(currentSession);
-                            if (currentSession.lastErrorUrl != null) {
-                                currentSession.engine.loadUrlOrHome(
-                                        currentSession.lastErrorUrl);
-                            } else {
-                                currentSession.engine.reload();
+                        for (Session session : sessions.values()) {
+                            if (session != null && session.engine != null) {
+                                session.engine.applyNetworkCacheMode(true);
                             }
+                        }
+                        root.postDelayed(() -> {
+                            if (browserVisible && currentSession != null
+                                    && currentSession.errorOverlay != null
+                                    && currentSession.errorOverlay
+                                            .getVisibility() == View.VISIBLE) {
+                                currentSession.loadRetryCount = 0;
+                                hideSessionError(currentSession);
+                                if (currentSession.lastErrorUrl != null) {
+                                    currentSession.engine.loadUrlOrHome(
+                                            currentSession.lastErrorUrl);
+                                } else {
+                                    currentSession.engine.reload();
+                                }
+                            }
+                        }, 800);
+                    });
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    root.post(() -> {
+                        if (BrowserEngine.isOnline(MainActivity.this)) {
+                            return;
+                        }
+                        for (Session session : sessions.values()) {
+                            if (session != null && session.engine != null) {
+                                session.engine.applyNetworkCacheMode(false);
+                            }
+                        }
+                        if (browserVisible) {
+                            toast(Lang.t(MainActivity.this,
+                                    "Koneksi terputus. Halaman dari cache tetap bisa dibuka."));
                         }
                     });
                 }
             };
-            cm.registerNetworkCallback(new NetworkRequest.Builder().build(),
-                    networkCallback);
+            cm.registerDefaultNetworkCallback(networkCallback);
         } catch (Throwable ignored) {
             networkCallback = null;
         }
@@ -1236,6 +1338,7 @@ public class MainActivity extends Activity {
         toolbar.addView(toolbarButton(Theme.ICON_SEARCH,
                 v -> toggleFindBar(session)));
         toolbar.addView(toolbarButton(Theme.ICON_REFRESH, v -> {
+            session.loadRetryCount = 0;
             if (session.engine != null) {
                 session.engine.reload();
             }
@@ -1265,7 +1368,17 @@ public class MainActivity extends Activity {
                 new BrowserEngine.Listener() {
                     @Override
                     public void onProgress(int percent) {
-                        if (session.progress != null) {
+                        if (percent != session.lastProgress) {
+                            session.lastProgressAt =
+                                    System.currentTimeMillis();
+                        }
+                        // Callback progres datang sangat sering; sentuh
+                        // UI hanya bila berubah berarti / selesai.
+                        if (session.progress != null
+                                && (percent >= 100 || session.lastProgress < 0
+                                        || Math.abs(percent
+                                                - session.lastProgress) >= 2)) {
+                            session.lastProgress = percent;
                             session.progress.setProgress(percent);
                             session.progress.setVisibility(
                                     percent >= 100 ? View.GONE : View.VISIBLE);
@@ -1318,16 +1431,94 @@ public class MainActivity extends Activity {
                     @Override
                     public void onPageStarted(String url) {
                         hideSessionError(session);
+                        session.slowToastShown = false;
+                        session.lastProgressAt = System.currentTimeMillis();
+                        if (session.loadWatchdogRunnable != null) {
+                            root.removeCallbacks(
+                                    session.loadWatchdogRunnable);
+                        }
+                        // Pengawas muat macet: bila 25 detik tanpa
+                        // kemajuan berarti, beri tahu user koneksi
+                        // lambat tetapi halaman tetap dimuat (tidak
+                        // dimuat ulang paksa yang membuang progres).
+                        session.loadWatchdogRunnable = () -> {
+                            session.loadWatchdogRunnable = null;
+                            if (session == currentSession
+                                    && !session.slowToastShown
+                                    && session.lastProgress >= 0
+                                    && session.lastProgress < 100
+                                    && System.currentTimeMillis()
+                                            - session.lastProgressAt
+                                            >= 24000) {
+                                session.slowToastShown = true;
+                                toast(Lang.t(MainActivity.this,
+                                        "Koneksi lambat, halaman tetap dimuat…"));
+                            }
+                        };
+                        root.postDelayed(session.loadWatchdogRunnable, 25000);
                     }
 
                     @Override
                     public void onPageFinished(String url, String title) {
                         hideSessionError(session);
+                        if (session.progress != null) {
+                            session.progress.setVisibility(View.GONE);
+                        }
+                        session.lastProgress = -1;
+                        session.loadRetryCount = 0;
+                        if (session.loadWatchdogRunnable != null) {
+                            root.removeCallbacks(
+                                    session.loadWatchdogRunnable);
+                            session.loadWatchdogRunnable = null;
+                        }
                         saveLastPath(session, url);
                     }
 
                     @Override
-                    public void onPageError(String url, String message) {
+                    public void onPageError(String url, String message,
+                                            int errorCode) {
+                        session.lastProgress = -1;
+                        // Gangguan sesaat (DNS/putus/timeout/IO) dicoba
+                        // ulang terbatas dengan jeda naik 2/5/10 detik
+                        // sebelum layar error ditampilkan. Kesalahan
+                        // TLS/Safe Browsing tidak pernah dicoba ulang.
+                        boolean transientError = errorCode == -2
+                                || errorCode == -6 || errorCode == -7
+                                || errorCode == -8;
+                        if (transientError && session.loadRetryCount < 3
+                                && BrowserEngine.isOnline(MainActivity.this)) {
+                            session.loadRetryCount++;
+                            long delay = session.loadRetryCount == 1 ? 2000L
+                                    : session.loadRetryCount == 2 ? 5000L
+                                    : 10000L;
+                            if (session == currentSession
+                                    && session.loadRetryCount == 1) {
+                                toast(Lang.t(MainActivity.this,
+                                        "Koneksi tidak stabil, mencoba lagi…"));
+                            }
+                            if (session.loadRetryRunnable != null) {
+                                root.removeCallbacks(
+                                        session.loadRetryRunnable);
+                            }
+                            final String retryUrl = url;
+                            session.loadRetryRunnable = () -> {
+                                session.loadRetryRunnable = null;
+                                if (sessions.get(session.profile.id)
+                                        == session) {
+                                    if (retryUrl != null) {
+                                        session.engine.loadUrlOrHome(
+                                                retryUrl);
+                                    } else {
+                                        session.engine.reload();
+                                    }
+                                }
+                            };
+                            root.postDelayed(session.loadRetryRunnable, delay);
+                            return;
+                        }
+                        if (session.progress != null) {
+                            session.progress.setVisibility(View.GONE);
+                        }
                         if (session == currentSession) {
                             showSessionError(session, url, message);
                         }
@@ -1408,9 +1599,19 @@ public class MainActivity extends Activity {
             @Override
             public void onTextChanged(CharSequence s, int start,
                                       int before, int count) {
-                if (session.engine != null) {
-                    session.engine.findAll(s == null ? "" : s.toString());
+                // Debounce: cari sesudah ketikan berhenti sebentar,
+                // bukan memindai halaman di tiap huruf.
+                if (session.findRunnable != null) {
+                    root.removeCallbacks(session.findRunnable);
                 }
+                String query = s == null ? "" : s.toString();
+                session.findRunnable = () -> {
+                    session.findRunnable = null;
+                    if (session.engine != null) {
+                        session.engine.findAll(query);
+                    }
+                };
+                root.postDelayed(session.findRunnable, 180);
             }
 
             @Override
@@ -1617,6 +1818,19 @@ public class MainActivity extends Activity {
      * Irit 2, Seimbang adaptif RAM (2-5), Performa adaptif+1 maks 6.
      */
     private int warmLimit() {
+        // Dipanggil berulang dalam satu penjadwalan prewarm; hasil
+        // (RAM + jumlah profil + mode) di-cache 5 detik.
+        long now = System.currentTimeMillis();
+        if (cachedWarmLimit > 0 && now - cachedWarmLimitAt < 5000) {
+            return cachedWarmLimit;
+        }
+        int limit = computeWarmLimit();
+        cachedWarmLimit = limit;
+        cachedWarmLimitAt = now;
+        return limit;
+    }
+
+    private int computeWarmLimit() {
         int adaptive = 3;
         try {
             ActivityManager am = (ActivityManager)
@@ -1869,9 +2083,18 @@ public class MainActivity extends Activity {
                 Session warmed = createSession(next);
                 startSession(warmed);
                 if (warmed != currentSession) {
-                    // Tetap dijeda sesudah loading selesai (onProgress);
-                    // prioritas renderer langsung di-waive dari awal.
-                    warmed.engine.pause();
+                    // Renderer di-waive dari awal, tetapi halaman
+                    // dibiarkan selesai dimuat; jeda penuh sesudah
+                    // progres 100% (onProgress) atau batas 30 detik
+                    // agar sesi macet tidak bekerja di latar selamanya.
+                    warmed.engine.prepareBackgroundWarm();
+                    final String warmedId = next.id;
+                    root.postDelayed(() -> {
+                        if (warmed != currentSession
+                                && sessions.get(warmedId) == warmed) {
+                            warmed.engine.pause();
+                        }
+                    }, 30000);
                 }
             } catch (Throwable ignored) {
                 // Pemanasan latar gagal tidak boleh mengganggu sesi aktif;
@@ -1995,10 +2218,16 @@ public class MainActivity extends Activity {
             searchLp.bottomMargin = Theme.dp(this, 10);
             body.addView(search, searchLp);
         }
+        java.util.Map<String, String> drawerInitials =
+                avatarInitialsByProfile(profiles);
         for (Profile p : sortedProfiles(profiles)) {
             boolean active = currentProfile != null && p.id.equals(currentProfile.id);
+            String initials = drawerInitials.get(p.id);
             View row = profileDrawerRow(p, active,
-                    profileAvatarColor(p, profiles), v -> openProfile(p));
+                    profileAvatarColor(p, profiles),
+                    initials == null ? Theme.initialsFor(p.label) : initials,
+                    Theme.avatarPatternForIndex(profileRank(p, profiles)),
+                    v -> openProfile(p));
             row.setTag((p.label + " " + p.code())
                     .toLowerCase(java.util.Locale.ROOT));
             profileRows.add(row);
@@ -2035,7 +2264,8 @@ public class MainActivity extends Activity {
 
     /** Baris drawer profil: avatar inisial + nama + status sesi. */
     private View profileDrawerRow(Profile profile, boolean active,
-                                  int avatarColor,
+                                  int avatarColor, String avatarInitials,
+                                  int avatarPattern,
                                   View.OnClickListener listener) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -2047,8 +2277,8 @@ public class MainActivity extends Activity {
                 active ? Theme.ACCENT : Theme.LINE));
         Theme.applyTouchPress(row);
         row.setMinimumHeight(Theme.dp(this, 60));
-        row.addView(Theme.avatar(this, profile.label, profile.id, 40, avatarColor,
-                loadAvatarBitmap(profile)));
+        row.addView(Theme.avatar(this, profile.label, avatarInitials,
+                avatarPattern, 40, avatarColor, loadAvatarBitmap(profile)));
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams textsLp = new LinearLayout.LayoutParams(
@@ -2145,6 +2375,20 @@ public class MainActivity extends Activity {
                     }
 
                     @Override
+                    public void onToggleBlockWebRtc(boolean v) {
+                        settings.setBlockWebRtc(v);
+                        for (Session session : sessions.values()) {
+                            if (session != null && session.engine != null) {
+                                session.engine.applyWebRtcSetting(
+                                        session == currentSession);
+                            }
+                        }
+                        toast(Lang.t(MainActivity.this, v
+                                ? "WebRTC diblokir. IP lokal tidak bocor ke halaman."
+                                : "WebRTC diizinkan untuk panggilan di halaman web."));
+                    }
+
+                    @Override
                     public void onToggleDomainLog(boolean v) {
                         settings.setDomainLogEnabled(v);
                     }
@@ -2177,6 +2421,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void onBatteryModeChanged(String mode) {
                         settings.setBatteryMode(mode);
+                        cachedWarmLimitAt = 0;
                         evictDownTo(currentSession, warmLimit());
                         schedulePrewarm(800);
                         showSecurity();
@@ -2453,7 +2698,30 @@ public class MainActivity extends Activity {
 
     private void showChangelog() {
         String text =
-                "v2.8.4 — Subjudul drawer\n"
+                "v2.9.3 — Avatar profil anti-duplikat\n"
+                + "• Inisial tabrakan otomatis dibedakan dari nama "
+                + "(Almurup06 jadi A6, Almurup02 jadi A2)\n"
+                + "• Tiap profil pola latar avatar unik selain warna\n\n"
+                + "v2.9.2 — Koneksi lebih stabil\n"
+                + "• Gangguan sesaat dicoba ulang otomatis dengan jeda "
+                + "naik sebelum layar error\n"
+                + "• Saat offline halaman dari cache tetap dibuka, "
+                + "online lagi halaman gagal dimuat ulang sendiri\n"
+                + "• Unduhan yang putus di tengah dicoba ulang terbatas\n\n"
+                + "v2.9.1 — Loading lebih cepat\n"
+                + "• Sesi latar selesai dimuat sebelum dijeda, jadi "
+                + "ganti profil langsung tampil\n"
+                + "• Aplikasi membuka lebih ringan, drawer dan daftar "
+                + "profil lebih responsif\n"
+                + "• Perbaikan bug progres popup, progress bar macet, "
+                + "dan cari teks yang memindai tiap huruf\n\n"
+                + "v2.9.0 — Blokir WebRTC\n"
+                + "• Sakelar baru di Settings, bawaan menyala: IP lokal "
+                + "WiFi/HP tidak bocor ke halaman lewat WebRTC\n"
+                + "• Chat, login, dan unduhan tetap normal; panggilan "
+                + "suara/video di halaman web tidak jalan selama "
+                + "terblokir\n\n"
+                + "v2.8.4 — Subjudul drawer\n"
                 + "• Tulisan di bawah nama Multi Muse diganti menjadi "
                 + "\"Browser Privat Muse\" di semua bahasa\n\n"
                 + "v2.8.3 — Unduhan maksimal: nama asli berkas\n"
@@ -2934,6 +3202,22 @@ public class MainActivity extends Activity {
             if (entries == null) {
                 return repaired;
             }
+            // Tanda tangan isi folder: bila sama dengan pemeriksaan
+            // terakhir, tidak ada berkas baru yang perlu diperbaiki,
+            // jadi lewati pemindaian isi/ZIP di utas utama.
+            StringBuilder signature = new StringBuilder();
+            for (File f : entries) {
+                if (f != null && f.isFile()) {
+                    signature.append(f.getName()).append('|')
+                            .append(f.length()).append('|')
+                            .append(f.lastModified()).append('\n');
+                }
+            }
+            String signatureText = signature.toString();
+            if (signatureText.equals(
+                    repairedDownloadSignatures.get(profile.id))) {
+                return repaired;
+            }
             for (File f : entries) {
                 if (f == null || !f.isFile()
                         || f.getName().endsWith(".part")) {
@@ -2948,6 +3232,21 @@ public class MainActivity extends Activity {
                     repaired.add(target);
                 }
             }
+            // Catat keadaan sesudah perbaikan agar pembukaan daftar
+            // berikutnya tanpa perubahan langsung dilewati.
+            File[] after = dir.listFiles();
+            StringBuilder afterSignature = new StringBuilder();
+            if (after != null) {
+                for (File f : after) {
+                    if (f != null && f.isFile()) {
+                        afterSignature.append(f.getName()).append('|')
+                                .append(f.length()).append('|')
+                                .append(f.lastModified()).append('\n');
+                    }
+                }
+            }
+            repairedDownloadSignatures.put(profile.id,
+                    afterSignature.toString());
         } catch (Throwable ignored) {
         }
         return repaired;
