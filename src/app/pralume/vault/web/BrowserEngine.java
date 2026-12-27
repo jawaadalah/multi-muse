@@ -287,7 +287,13 @@ public final class BrowserEngine {
      * (tanpa jembatan JavaScript permanen). Hanya blob dari host
      * internal muse.ai / auth Meta yang diterima.
      */
+    /** Batalkan pembacaan blob yang sedang berjalan. */
+    public void cancelBlobRead() {
+        blobReadCancelled = true;
+    }
+
     public void readBlob(String blobUrl, BlobCallback cb) {
+        blobReadCancelled = false;
         if (cb == null) {
             return;
         }
@@ -356,6 +362,10 @@ public final class BrowserEngine {
     private void pollBlobReady(WebView view, String key, String blobUrl,
                                BlobCallback cb,
                                android.os.Handler handler, long startedAt) {
+        if (blobReadCancelled) {
+            cleanupBlob(view, key, blobUrl);
+            return;
+        }
         if (destroyed) {
             cb.onError("Unduhan blob terputus.");
             return;
@@ -413,6 +423,15 @@ public final class BrowserEngine {
                                BlobCallback cb,
                                android.os.Handler handler, long offset,
                                long total, String mime, long startedAt) {
+        if (blobReadCancelled) {
+            cleanupBlob(view, key, blobUrl);
+            return;
+        }
+        if (System.currentTimeMillis() - startedAt > 300000) {
+            cleanupBlob(view, key, blobUrl);
+            cb.onError("Unduhan blob terlalu lama dibaca dari halaman.");
+            return;
+        }
         if (offset >= total) {
             cleanupBlob(view, key, blobUrl);
             cb.onDone(total, mime);
@@ -433,7 +452,7 @@ public final class BrowserEngine {
             return;
         }
         pollBlobChunk(view, key, blobUrl, cb, handler, offset, end, total,
-                mime, System.currentTimeMillis());
+                mime, startedAt);
     }
 
     private void pollBlobChunk(WebView view, String key, String blobUrl,
@@ -441,7 +460,11 @@ public final class BrowserEngine {
                                android.os.Handler handler, long offset,
                                long end, long total, String mime,
                                long startedAt) {
-        if (destroyed || System.currentTimeMillis() - startedAt > 60000) {
+        if (blobReadCancelled) {
+            cleanupBlob(view, key, blobUrl);
+            return;
+        }
+        if (destroyed || System.currentTimeMillis() - startedAt > 300000) {
             cleanupBlob(view, key, blobUrl);
             cb.onError("Unduhan blob terputus.");
             return;
@@ -472,8 +495,10 @@ public final class BrowserEngine {
                 }
                 long done = offset + chunk.length;
                 cb.onChunk(chunk, done, total, mime);
+                // Deadline total dari awal chunk pertama tidak direset
+                // per potongan; poll per chunk tetap maks 60 detik.
                 readBlobChunk(view, key, blobUrl, cb, handler, end, total,
-                        mime, System.currentTimeMillis());
+                        mime, startedAt);
             });
         } catch (Throwable t) {
             cleanupBlob(view, key, blobUrl);
@@ -527,12 +552,15 @@ public final class BrowserEngine {
             WebViewCompat.addDocumentStartJavaScript(
                     wv, BLOB_HOOK_SCRIPT, origins);
         } catch (Throwable ignored) {
-            // Cadangan injectBlobHook tetap dipanggil saat halaman selesai.
+            // Gagal pasang walau fitur dilaporkan didukung: aktifkan
+            // cadangan suntikan halaman untuk WebView ini.
+            documentStartFailed.add(wv);
         }
     }
 
     private void injectBlobHook(WebView view) {
-        if (view == null || destroyed || documentStartSupported()) {
+        if (view == null || destroyed || (documentStartSupported()
+                && !documentStartFailed.contains(view))) {
             // Jalur utama sudah terpasang sejak document start.
             return;
         }
@@ -1058,7 +1086,12 @@ public final class BrowserEngine {
                 }
             }
         };
-        String quoted = org.json.JSONObject.quote(url == null ? "" : url);
+        // URL data: bisa puluhan MB; jangan kutip utuh ke skrip JS
+        // hanya untuk mencari nama. Nama terakhir hook cukup.
+        boolean isData = url != null
+                && url.regionMatches(true, 0, "data:", 0, 5);
+        String quoted = org.json.JSONObject.quote(
+                isData ? "data:" : (url == null ? "" : url));
         String script = "(function(){try{"
                 + "var m=window.__mmDownloadNames||{};"
                 + "var n=m[" + quoted + "]||'';"
@@ -1096,7 +1129,7 @@ public final class BrowserEngine {
                                 java.util.Collections.singleton("*"));
                 webRtcHandlers.put(wv, handler);
             } catch (Throwable ignored) {
-                // Cadangan suntikan halaman tetap berjalan di bawah.
+                documentStartFailed.add(wv);
             }
         } else if (!block && existing != null) {
             try {
@@ -1108,7 +1141,8 @@ public final class BrowserEngine {
     }
 
     private void injectWebRtcBlockFallback(WebView view) {
-        if (view == null || documentStartSupported()
+        if (view == null || (documentStartSupported()
+                && !documentStartFailed.contains(view))
                 || (settings != null && !settings.blockWebRtc())) {
             return;
         }
@@ -1367,6 +1401,13 @@ public final class BrowserEngine {
                     }
                 } else {
                     reportError(message);
+                    if (view == popup) {
+                        // Popup login gagal: tutup agar user tidak
+                        // terjebak overlay kosong di atas halaman utama.
+                        new android.os.Handler(
+                                android.os.Looper.getMainLooper())
+                                .postDelayed(() -> closePopup(), 400);
+                    }
                 }
             }
         }
@@ -1430,6 +1471,9 @@ public final class BrowserEngine {
     // ---------- WebChromeClient ----------
 
     /** View video layar penuh yang sedang tampil (custom view). */
+    private volatile boolean blobReadCancelled;
+    private final java.util.Set<WebView> documentStartFailed =
+            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
     private View fullscreenVideoView;
     private WebChromeClient.CustomViewCallback fullscreenVideoCallback;
 

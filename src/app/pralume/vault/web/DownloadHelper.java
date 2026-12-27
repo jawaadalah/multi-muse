@@ -373,14 +373,23 @@ public final class DownloadHelper {
     }
 
     /** Berkas di dir dengan nama itu, atau "nama (1).ext", "(2)", dst bila tabrakan. */
-    public static File uniqueFile(File dir, String name) {
+    public static synchronized File uniqueFile(File dir, String name) {
         String safe = cleanName(name);
         if (safe.isEmpty()) {
             safe = "unduhan";
         }
+        // Reservasi atomik: buat placeholder kosong agar dua unduhan
+        // bersamaan bernama sama tidak memperoleh target yang sama
+        // lalu saling menimpa saat selesai.
         File candidate = new File(dir, safe);
-        if (!candidate.exists()) {
-            return candidate;
+        try {
+            if (candidate.createNewFile()) {
+                return candidate;
+            }
+        } catch (Throwable ignored) {
+            if (!candidate.exists()) {
+                return candidate;
+            }
         }
         String base = safe;
         String ext = "";
@@ -391,8 +400,14 @@ public final class DownloadHelper {
         }
         for (int i = 1; ; i++) {
             candidate = new File(dir, base + " (" + i + ")" + ext);
-            if (!candidate.exists()) {
-                return candidate;
+            try {
+                if (candidate.createNewFile()) {
+                    return candidate;
+                }
+            } catch (Throwable ignored) {
+                if (!candidate.exists()) {
+                    return candidate;
+                }
             }
         }
     }
@@ -483,6 +498,10 @@ public final class DownloadHelper {
             bytes = android.util.Base64.decode(payload,
                     android.util.Base64.DEFAULT);
         } else {
+            if (payload.length() > MAX_BYTES) {
+                throw new DownloadException(
+                        "Berkas lebih besar dari batas 200 MB.");
+            }
             bytes = percentDecode(payload, StandardCharsets.UTF_8)
                     .getBytes(StandardCharsets.UTF_8);
         }
@@ -542,7 +561,13 @@ public final class DownloadHelper {
                         contentDisposition, mimeType, userAgent, cookies,
                         suggestedName, token, main, cb);
             } catch (Exception e) {
-                boolean transientError = e instanceof java.io.IOException
+                // Hanya gangguan jaringan yang dicoba ulang; kegagalan
+                // lokal (disk penuh/folder) tidak akan sembuh diulang.
+                boolean transientError =
+                        e instanceof java.net.UnknownHostException
+                        || e instanceof java.net.ConnectException
+                        || e instanceof java.net.SocketTimeoutException
+                        || e instanceof java.net.SocketException
                         || (e instanceof DownloadException
                                 && ((DownloadException) e).transientError);
                 if (!transientError || attempt >= delays.length
@@ -550,7 +575,16 @@ public final class DownloadHelper {
                     throw e;
                 }
                 try {
-                    Thread.sleep(delays[attempt]);
+                    long slept = 0;
+                    while (slept < delays[attempt]) {
+                        if (token != null && token.isCancelled()) {
+                            throw new DownloadException(
+                                    "Unduhan dibatalkan.");
+                        }
+                        Thread.sleep(Math.min(100L,
+                                delays[attempt] - slept));
+                        slept += 100L;
+                    }
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     throw e;

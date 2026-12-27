@@ -75,7 +75,9 @@ public final class NavigationPolicy {
             return Decision.BLOCK;
         }
 
-        if (scheme.equals("https") && isInternalHost(host, metaLoginAllowed)) {
+        int port = uri.getPort();
+        if (scheme.equals("https") && (port == -1 || port == 443)
+                && isInternalHost(host, metaLoginAllowed)) {
             return Decision.INTERNAL;
         }
         return isMainFrame ? Decision.EXTERNAL_CONFIRM : Decision.BLOCK;
