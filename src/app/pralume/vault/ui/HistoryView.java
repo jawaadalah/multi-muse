@@ -66,7 +66,18 @@ public final class HistoryView {
                 Theme.applyTouchPress(card);
                 card.addView(Theme.text(ctx, entry[0], 15, Theme.TEXT, true),
                         Theme.matchWrap(ctx, 4));
-                TextView urlText = Theme.text(ctx, url, 12, Theme.MUTED, false);
+                // Tampil host+path saja: query bisa memuat token.
+                String shownUrl = url;
+                int q = shownUrl.indexOf('?');
+                if (q >= 0) {
+                    shownUrl = shownUrl.substring(0, q);
+                }
+                int frag = shownUrl.indexOf('#');
+                if (frag >= 0) {
+                    shownUrl = shownUrl.substring(0, frag);
+                }
+                TextView urlText = Theme.text(ctx, shownUrl, 12,
+                        Theme.MUTED, false);
                 urlText.setSingleLine(true);
                 urlText.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 card.addView(urlText, Theme.matchWrap(ctx, 0));

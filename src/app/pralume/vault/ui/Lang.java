@@ -614,6 +614,18 @@ public final class Lang {
                 "Toque em Salvar no celular para copiar para Downloads.",
                 "Download klasörüne kopyalamak için Telefona kaydet'e dokun.",
                 "Chạm Lưu vào điện thoại để sao chép vào Download.");
+        put(m, "Hasil unduhan tetap di sini; tekan Simpan ke HP untuk menyalinnya ke folder Download/Multi Muse.",
+                "Downloads stay here; tap Save to phone to copy them to the Download/Multi Muse folder.",
+                "Las descargas se quedan aquí; toca Guardar en el teléfono para copiarlas a la carpeta Download/Multi Muse.",
+                "Os downloads ficam aqui; toque em Salvar no celular para copiá-los para a pasta Download/Multi Muse.",
+                "İndirilenler burada kalır; Download/Multi Muse klasörüne kopyalamak için Telefona kaydet'e dokun.",
+                "Tệp tải xuống ở lại đây; chạm Lưu vào điện thoại để sao chép vào thư mục Download/Multi Muse.");
+        put(m, "Unduhan memakai cookie sesi profil ini hanya saat mengunduh (tidak disimpan atau ditampilkan aplikasi); salinan ke Download/Multi Muse hanya saat kamu menekan Simpan ke HP.",
+                "Downloads use this profile's session cookie only while downloading (never stored or shown by the app); a copy goes to Download/Multi Muse only when you tap Save to phone.",
+                "Las descargas usan la cookie de sesión de este perfil solo al descargar (la app nunca la guarda ni la muestra); la copia va a Download/Multi Muse solo cuando tocas Guardar en el teléfono.",
+                "Os downloads usam o cookie de sessão deste perfil apenas durante o download (o app nunca o guarda nem o mostra); a cópia vai para Download/Multi Muse apenas quando você toca em Salvar no celular.",
+                "İndirmeler bu profilin oturum çerezini yalnızca indirme sırasında kullanır (uygulama asla saklamaz veya göstermez); kopya, yalnızca Telefona kaydet'e dokunduğunda Download/Multi Muse klasörüne gider.",
+                "Tải xuống chỉ dùng cookie phiên của hồ sơ này khi đang tải (ứng dụng không bao giờ lưu hay hiển thị); bản sao chỉ vào Download/Multi Muse khi bạn chạm Lưu vào điện thoại.");
         put(m, "Simpan ke HP",
                 "Save to phone", "Guardar en el teléfono", "Salvar no celular",
                 "Telefona kaydet", "Lưu vào điện thoại");

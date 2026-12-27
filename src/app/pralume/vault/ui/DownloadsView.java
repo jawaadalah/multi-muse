@@ -82,7 +82,7 @@ public final class DownloadsView {
         col.addView(Theme.text(ctx, subtitle, 14, Theme.MUTED, false),
                 Theme.matchWrap(ctx, 4));
         col.addView(Theme.text(ctx, Lang.t(ctx,
-                        "Hasil unduhan juga disalin ke folder Download/Multi Muse di HP."),
+                        "Hasil unduhan tetap di sini; tekan Simpan ke HP untuk menyalinnya ke folder Download/Multi Muse."),
                 13, Theme.MUTED, false), Theme.matchWrap(ctx, 16));
 
         List<File> files = listDownloads(ctx, profile);

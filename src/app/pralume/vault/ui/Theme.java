@@ -313,8 +313,24 @@ public final class Theme {
             if (cached != null && !cached.isRecycled()) {
                 return cached;
             }
-            android.graphics.Bitmap decoded =
-                    android.graphics.BitmapFactory.decodeFile(file.getPath());
+            // Batas dimensi: avatar aplikasi 256x256; berkas rusak/
+            // diganti besar tidak boleh mendekode penuh di UI thread.
+            android.graphics.BitmapFactory.Options bounds =
+                    new android.graphics.BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeFile(file.getPath(), bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return null;
+            }
+            android.graphics.BitmapFactory.Options opts =
+                    new android.graphics.BitmapFactory.Options();
+            opts.inSampleSize = 1;
+            while (bounds.outWidth / opts.inSampleSize > 512
+                    || bounds.outHeight / opts.inSampleSize > 512) {
+                opts.inSampleSize *= 2;
+            }
+            android.graphics.Bitmap decoded = android.graphics.BitmapFactory
+                    .decodeFile(file.getPath(), opts);
             if (decoded != null) {
                 AVATAR_CACHE.put(key, decoded);
             }
@@ -359,14 +375,29 @@ public final class Theme {
         }
         String[] parts = clean.split("\\s+");
         if (parts.length > 1 && !parts[1].isEmpty()) {
-            return parts[0].substring(0, 1).toUpperCase(java.util.Locale.ROOT)
-                    + parts[1].substring(0, 1).toUpperCase(java.util.Locale.ROOT);
+            return firstGrapheme(parts[0]).toUpperCase(java.util.Locale.ROOT)
+                    + firstGrapheme(parts[1])
+                            .toUpperCase(java.util.Locale.ROOT);
         }
         String first = parts[0];
-        return first.substring(0, 1).toUpperCase(java.util.Locale.ROOT)
-                + (first.length() > 1
-                        ? first.substring(1, 2).toLowerCase(java.util.Locale.ROOT)
-                        : "");
+        String head = firstGrapheme(first);
+        String rest = first.substring(head.length());
+        return head.toUpperCase(java.util.Locale.ROOT)
+                + (rest.isEmpty() ? ""
+                        : firstGrapheme(rest)
+                                .toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /** Grafem pertama utuh (emoji/karakter gabungan tidak terpotong). */
+    static String firstGrapheme(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        java.text.BreakIterator it =
+                java.text.BreakIterator.getCharacterInstance();
+        it.setText(text);
+        int end = it.next();
+        return end <= 0 ? text.substring(0, 1) : text.substring(0, end);
     }
 
     /**
@@ -407,7 +438,8 @@ public final class Theme {
             }
             String label = labels.get(i) == null ? "" : labels.get(i).trim();
             String first = label.isEmpty() ? "?"
-                    : label.substring(0, 1).toUpperCase(java.util.Locale.ROOT);
+                    : firstGrapheme(label)
+                            .toUpperCase(java.util.Locale.ROOT);
             java.util.List<String> candidates = new java.util.ArrayList<>();
             // Angka terakhir nama adalah pembeda paling dikenali.
             for (int j = label.length() - 1; j >= 0; j--) {
