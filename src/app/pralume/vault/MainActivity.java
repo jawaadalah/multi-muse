@@ -142,6 +142,7 @@ public class MainActivity extends Activity {
         Runnable findRunnable;
         int loadRetryCount;
         Runnable loadRetryRunnable;
+        String retryUrl;
         Runnable loadWatchdogRunnable;
         long lastProgressAt;
         boolean slowToastShown;
@@ -190,6 +191,13 @@ public class MainActivity extends Activity {
     private boolean unlocked = false;
     private boolean wentBackground = false;
     private boolean suppressNextLock = false;
+    private long suppressLockSince = 0;
+    private final java.util.Set<AlertDialog> activeDialogs =
+            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+    private Profile downloadsVisibleProfile;
+    private final java.util.Set<String> exportsInFlight =
+            java.util.Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<>());
     private boolean externalDialogShowing = false;
     private boolean onProfileList = true;
 
@@ -332,6 +340,13 @@ public class MainActivity extends Activity {
                     target = repo.get(profileId);
                 } catch (Throwable ignored) {
                 }
+            }
+            if (target == null && profileId != null) {
+                // Shortcut/notifikasi profil yang sudah dihapus:
+                // jangan diam-diam membuka profil lain.
+                toast("Profil itu sudah dihapus.");
+                showProfiles();
+                return;
             }
             if (target == null) {
                 target = lastActiveProfile();
@@ -589,6 +604,7 @@ public class MainActivity extends Activity {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         try {
             suppressNextLock = true;
+            suppressLockSince = System.currentTimeMillis();
             startActivityForResult(Intent.createChooser(intent,
                     Lang.t(this, "Pilih foto dari galeri")), REQ_AVATAR);
         } catch (Throwable t) {
@@ -858,6 +874,15 @@ public class MainActivity extends Activity {
         if (lockOverlay != null) {
             return;
         }
+        // Dialog adalah window terpisah di atas overlay: tutup semua
+        // agar tidak bisa diketuk sebelum kunci dibuka.
+        for (AlertDialog dialog : new ArrayList<>(activeDialogs)) {
+            try {
+                dialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+        activeDialogs.clear();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
@@ -900,10 +925,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        if (unlocked && settings.appLockEnabled() && !suppressNextLock) {
-            wentBackground = true;
+        if (unlocked && settings.appLockEnabled()) {
+            if (!suppressNextLock) {
+                wentBackground = true;
+            } else if (suppressLockSince > 0
+                    && System.currentTimeMillis() - suppressLockSince
+                            > 120000) {
+                // Keluar untuk pemilih berkas/tautan eksternal lebih
+                // dari 2 menit dianggap benar-benar ke latar.
+                wentBackground = true;
+            }
         }
         suppressNextLock = false;
+        suppressLockSince = 0;
     }
 
     @Override
@@ -1075,6 +1109,8 @@ public class MainActivity extends Activity {
                 return null;
             }
             AlertDialog dialog = builder.create();
+            activeDialogs.add(dialog);
+            dialog.setOnDismissListener(d -> activeDialogs.remove(dialog));
             dialog.show();
             return dialog;
         } catch (Throwable t) {
@@ -1217,6 +1253,14 @@ public class MainActivity extends Activity {
                         + Lang.t(this,
                         "Sesi dan unduhan profil ini akan dihapus dari perangkat."))
                 .setPositiveButton(Lang.t(this, "Hapus"), (d, w) -> {
+                    // Batalkan unduhan profil ini dulu agar foldernya
+                    // tidak hidup lagi oleh callback unduhan.
+                    for (ActiveDownload item
+                            : new ArrayList<>(activeDownloads.values())) {
+                        if (p.id.equals(item.profileId)) {
+                            cancelDownload(item.key);
+                        }
+                    }
                     try {
                         coldStates.remove(p.id);
                         coldUrls.remove(p.id);
@@ -1237,7 +1281,11 @@ public class MainActivity extends Activity {
                         } else {
                             BrowserEngine.deleteWebViewProfile(p.id);
                         }
-                        repo.delete(p.id);
+                        boolean deleted = repo.delete(p.id);
+                        if (!deleted) {
+                            toast("Folder profil gagal dihapus bersih; "
+                                    + "metadata profil tetap dihapus.");
+                        }
                         if (p.id.equals(settings.activeProfileId())) {
                             settings.setActiveProfileId(null);
                         }
@@ -1398,6 +1446,9 @@ public class MainActivity extends Activity {
                             session.progress.setVisibility(
                                     percent >= 100 ? View.GONE : View.VISIBLE);
                         }
+                        if (percent >= 100) {
+                            session.loadRetryCount = 0;
+                        }
                         if (percent >= 100 && session != currentSession) {
                             // Sesi latar selesai dipanaskan: jeda agar
                             // tidak memakai CPU/baterai diam-diam.
@@ -1429,7 +1480,7 @@ public class MainActivity extends Activity {
                     public void onDownload(String url, String contentDisposition,
                                            String mimeType, String userAgent,
                                            String suggestedName) {
-                        if (session == currentSession) {
+                        if (sessions.get(session.profile.id) == session) {
                             startDownload(session, url, contentDisposition,
                                     mimeType, userAgent, suggestedName);
                         }
@@ -1437,14 +1488,33 @@ public class MainActivity extends Activity {
 
                     @Override
                     public void onRendererGone() {
-                        // Renderer sesi latar dibunuh sistem demi RAM:
-                        // tandai belum mulai agar aktivasi berikutnya
-                        // membangun ulang + memulihkan halaman.
+                        // Renderer dibunuh sistem demi RAM: tandai belum
+                        // mulai agar aktivasi berikutnya membangun ulang
+                        // + memulihkan halaman. Bila ini sesi aktif,
+                        // bangun ulang sekarang agar layar tidak kosong.
                         session.started = false;
+                        if (session == currentSession && browserVisible) {
+                            root.post(() -> {
+                                if (session == currentSession
+                                        && sessions.get(session.profile.id)
+                                                == session) {
+                                    activateSession(session, session.profile);
+                                }
+                            });
+                        }
                     }
 
                     @Override
                     public void onPageStarted(String url) {
+                        // Navigasi baru membatalkan retry tertunda agar
+                        // halaman pilihan user tidak ditimpa halaman gagal.
+                        if (session.loadRetryRunnable != null
+                                && url != null
+                                && !url.equals(session.retryUrl)) {
+                            root.removeCallbacks(session.loadRetryRunnable);
+                            session.loadRetryRunnable = null;
+                            session.loadRetryCount = 0;
+                        }
                         hideSessionError(session);
                         session.slowToastShown = false;
                         session.lastProgressAt = System.currentTimeMillis();
@@ -1480,7 +1550,10 @@ public class MainActivity extends Activity {
                             session.progress.setVisibility(View.GONE);
                         }
                         session.lastProgress = -1;
-                        session.loadRetryCount = 0;
+                        // JANGAN reset loadRetryCount di sini: halaman
+                        // error juga memicu onPageFinished, reset akan
+                        // membuat retry berputar tanpa batas. Reset
+                        // hanya saat progres mencapai 100% (sukses).
                         if (session.loadWatchdogRunnable != null) {
                             root.removeCallbacks(
                                     session.loadWatchdogRunnable);
@@ -1516,6 +1589,7 @@ public class MainActivity extends Activity {
                                         session.loadRetryRunnable);
                             }
                             final String retryUrl = url;
+                            session.retryUrl = url;
                             session.loadRetryRunnable = () -> {
                                 session.loadRetryRunnable = null;
                                 if (sessions.get(session.profile.id)
@@ -1968,8 +2042,14 @@ public class MainActivity extends Activity {
                     String id = entry.getKey();
                     it.remove();
                     saveColdState(id, candidate);
-                    // Hancurkan tertunda, sesudah pergantian layar selesai.
-                    root.post(() -> candidate.engine.destroy());
+                    // Hancurkan sinkron: kandidat bukan sesi aktif dan
+                    // layarnya tidak tampil. Tertunda membuka celah dua
+                    // WebView profil sama hidup bersamaan bila profil
+                    // dibuka lagi pada frame yang sama.
+                    try {
+                        candidate.engine.destroy();
+                    } catch (Throwable ignored) {
+                    }
                     evicted = true;
                     break;
                 }
@@ -2114,7 +2194,15 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {
                 // Pemanasan latar gagal tidak boleh mengganggu sesi aktif;
                 // profil itu tetap bisa dibuka manual seperti biasa.
-                sessions.remove(next.id);
+                // Sesi yang sempat dibuat wajib dihancurkan, bukan
+                // hanya dikeluarkan dari map (WebView bocor).
+                Session failed = sessions.remove(next.id);
+                if (failed != null) {
+                    try {
+                        failed.engine.destroy();
+                    } catch (Throwable ignored2) {
+                    }
+                }
                 return;
             }
             schedulePrewarm(prewarmIntervalMs());
@@ -2512,6 +2600,7 @@ public class MainActivity extends Activity {
         onProfileList = false;
         browserVisible = false;
         downloadsVisibleProfileId = profile.id;
+        downloadsVisibleProfile = profile;
         if (currentSession != null) {
             currentSession.engine.pause();
         }
@@ -2519,7 +2608,17 @@ public class MainActivity extends Activity {
         // diperbaiki namanya dari isi berkasnya sebelum daftar tampil.
         // Tidak disalin ke HP otomatis: penyalinan ke Download/Multi
         // Muse hanya terjadi saat user menekan Simpan ke HP.
-        repairDownloadFileNames(profile);
+        // Repair nama lama + bersih .part yatim di thread latar agar
+        // membuka daftar tidak tersendat pemindaian ZIP/APK.
+        Thread repairThread = new Thread(() -> {
+            List<File> repaired = repairDownloadFileNames(profile);
+            if (!repaired.isEmpty()) {
+                runOnUiThread(() ->
+                        refreshDownloadsIfVisible(profile.id, true));
+            }
+        }, "pralume-repair-downloads");
+        repairThread.setDaemon(true);
+        repairThread.start();
         List<DownloadsView.ActiveDownload> active = new ArrayList<>();
         for (ActiveDownload item : activeDownloads.values()) {
             if (profile.id.equals(item.profileId)) {
@@ -2565,7 +2664,7 @@ public class MainActivity extends Activity {
                             if (f.delete()) {
                                 toast(f.getName() + " — "
                                         + Lang.t(MainActivity.this, "Hapus"));
-                                showDownloads();
+                                showDownloadsFor(profile);
                             } else {
                                 toast("Berkas gagal dihapus: " + f.getName());
                             }
@@ -2714,7 +2813,10 @@ public class MainActivity extends Activity {
 
     private void showChangelog() {
         String text =
-                "v2.9.6 — Fix putar video\n"
+                "v2.9.7 — Audit & optimalkan semua bug\n"
+                + "• Unduhan, sesi, kunci, retry jaringan, dan video "
+                + "diperbaiki menyeluruh\n\n"
+                + "v2.9.6 — Fix putar video\n"
                 + "• Video lama yang macet loading sekarang bisa "
                 + "berputar dan layar penuh\n\n"
                 + "v2.9.5 — Warna status profil\n"
@@ -2912,6 +3014,7 @@ public class MainActivity extends Activity {
                         Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + getPackageName()));
                 suppressNextLock = true;
+            suppressLockSince = System.currentTimeMillis();
                 startActivity(settingsIntent);
                 return;
             }
@@ -2922,6 +3025,7 @@ public class MainActivity extends Activity {
                     mime != null ? mime : "application/octet-stream");
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             suppressNextLock = true;
+            suppressLockSince = System.currentTimeMillis();
             startActivity(intent);
         } catch (Throwable e) {
             suppressNextLock = false;
@@ -2938,6 +3042,7 @@ public class MainActivity extends Activity {
             intent.putExtra(Intent.EXTRA_STREAM, uri);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             suppressNextLock = true;
+            suppressLockSince = System.currentTimeMillis();
             startActivity(Intent.createChooser(intent,
                     Lang.t(this, "Bagikan") + " " + f.getName()));
         } catch (Throwable e) {
@@ -2951,10 +3056,10 @@ public class MainActivity extends Activity {
     private void startDownload(Session session, String url,
                                String contentDisposition, String mimeType,
                                String userAgent, String suggestedName) {
-        if (currentProfile == null || session == null) {
+        if (session == null || session.profile == null) {
             return;
         }
-        final Profile profile = currentProfile;
+        final Profile profile = session.profile;
         final ActiveDownload item = new ActiveDownload();
         item.key = profile.id + ":" + System.nanoTime();
         item.profileId = profile.id;
@@ -3049,6 +3154,7 @@ public class MainActivity extends Activity {
         final File[] targetHolder = new File[1];
         final FileOutputStream[] outHolder = new FileOutputStream[1];
         item.cancelAction = () -> {
+            session.engine.cancelBlobRead();
             closeQuietly(outHolder[0]);
             outHolder[0] = null;
             if (targetHolder[0] != null && targetHolder[0].exists()) {
@@ -3102,11 +3208,19 @@ public class MainActivity extends Activity {
                                         item.suggestedName),
                                 mime, chunk, chunk.length);
                         item.fileName = name;
+                        // Tulis ke .part: berkas parsial tidak boleh
+                        // terlihat/di-rename repair seolah selesai.
                         File target = DownloadHelper.uniqueFile(dir, name);
-                        targetHolder[0] = target;
-                        item.partialFile = target;
+                        File part = new File(dir, target.getName()
+                                + ".part");
+                        if (part.exists()) {
+                            part = new File(dir, target.getName() + "."
+                                    + System.nanoTime() + ".part");
+                        }
+                        targetHolder[0] = part;
+                        item.partialFile = part;
                         item.fileName = target.getName();
-                        outHolder[0] = new FileOutputStream(target);
+                        outHolder[0] = new FileOutputStream(part);
                     }
                     outHolder[0].write(chunk);
                     updateDownloadSpeed(item, done, total);
@@ -3144,15 +3258,28 @@ public class MainActivity extends Activity {
                         String name = DownloadHelper.sanitizeFileName(
                                 null, contentDisposition, mime,
                                 item.suggestedName);
-                        targetHolder[0] = DownloadHelper.uniqueFile(dir, name);
-                        item.partialFile = targetHolder[0];
-                        item.fileName = targetHolder[0].getName();
-                        outHolder[0] = new FileOutputStream(targetHolder[0]);
+                        File target = DownloadHelper.uniqueFile(dir, name);
+                        File part = new File(dir, target.getName()
+                                + ".part");
+                        targetHolder[0] = part;
+                        item.partialFile = part;
+                        item.fileName = target.getName();
+                        outHolder[0] = new FileOutputStream(part);
                     }
                     outHolder[0].flush();
                     outHolder[0].close();
                     outHolder[0] = null;
-                    finishDownload(profile, item, targetHolder[0]);
+                    File part = targetHolder[0];
+                    String finalName = part.getName().endsWith(".part")
+                            ? part.getName().substring(0,
+                                    part.getName().length() - 5)
+                            : part.getName();
+                    File finalFile = DownloadHelper.uniqueFile(
+                            part.getParentFile(), finalName);
+                    if (!part.renameTo(finalFile)) {
+                        finalFile = part;
+                    }
+                    finishDownload(profile, item, finalFile);
                 } catch (Throwable t) {
                     closeQuietly(outHolder[0]);
                     failDownload(profile, item,
@@ -3198,6 +3325,9 @@ public class MainActivity extends Activity {
      */
     private void finishDownload(Profile profile, ActiveDownload item, File file) {
         activeDownloads.remove(item.key);
+        if (isDestroyed()) {
+            return;
+        }
         item.partialFile = null;
         if (file != null) {
             item.fileName = file.getName();
@@ -3210,7 +3340,8 @@ public class MainActivity extends Activity {
     }
 
     private void failDownload(Profile profile, ActiveDownload item, String msg) {
-        if (item.cancelled || !activeDownloads.containsKey(item.key)) {
+        if (item.cancelled || !activeDownloads.containsKey(item.key)
+                || isDestroyed()) {
             return;
         }
         activeDownloads.remove(item.key);
@@ -3252,9 +3383,26 @@ public class MainActivity extends Activity {
                     repairedDownloadSignatures.get(profile.id))) {
                 return repaired;
             }
+            java.util.Set<String> activePaths = new java.util.HashSet<>();
+            for (ActiveDownload item : activeDownloads.values()) {
+                if (item.partialFile != null) {
+                    activePaths.add(item.partialFile.getAbsolutePath());
+                }
+            }
+            boolean allRenamed = true;
             for (File f : entries) {
-                if (f == null || !f.isFile()
-                        || f.getName().endsWith(".part")) {
+                if (f == null || !f.isFile()) {
+                    continue;
+                }
+                if (f.getName().endsWith(".part")) {
+                    // .part yatim (aplikasi dibunuh saat unduh) dibersihkan;
+                    // .part unduhan aktif tidak disentuh.
+                    if (!activePaths.contains(f.getAbsolutePath())) {
+                        f.delete();
+                    }
+                    continue;
+                }
+                if (activePaths.contains(f.getAbsolutePath())) {
                     continue;
                 }
                 String desired = desiredRepairedName(f);
@@ -3264,6 +3412,8 @@ public class MainActivity extends Activity {
                 File target = DownloadHelper.uniqueFile(dir, desired);
                 if (f.renameTo(target)) {
                     repaired.add(target);
+                } else {
+                    allRenamed = false;
                 }
             }
             // Catat keadaan sesudah perbaikan agar pembukaan daftar
@@ -3279,8 +3429,12 @@ public class MainActivity extends Activity {
                     }
                 }
             }
-            repairedDownloadSignatures.put(profile.id,
-                    afterSignature.toString());
+            // Signature hanya disimpan bila semua rename berhasil,
+            // agar kegagalan dicoba lagi pada pembukaan berikutnya.
+            if (allRenamed) {
+                repairedDownloadSignatures.put(profile.id,
+                        afterSignature.toString());
+            }
         } catch (Throwable ignored) {
         }
         return repaired;
@@ -3429,11 +3583,18 @@ public class MainActivity extends Activity {
      * Unduhan. Tidak ada jalur otomatis yang memanggil ini.
      */
     private void saveDownloadToPhone(Profile profile, File file) {
+        if (file == null || !exportsInFlight.add(file.getAbsolutePath())) {
+            toast("Sedang menyalin ke Download: "
+                    + (file == null ? "" : file.getName()));
+            return;
+        }
         requestStoragePermissionIfNeeded();
         Thread t = new Thread(() -> {
+            try {
             boolean[] alreadySaved = new boolean[1];
             String savedName = exportToPublicDownloads(file, alreadySaved);
             runOnUiThread(() -> {
+                exportsInFlight.remove(file.getAbsolutePath());
                 if (savedName != null) {
                     toast(Lang.t(MainActivity.this, alreadySaved[0]
                             ? "Sudah ada di Download/Multi Muse"
@@ -3444,6 +3605,9 @@ public class MainActivity extends Activity {
                             + ". Berkas tetap aman di daftar Unduhan.");
                 }
             });
+            } catch (Throwable t2) {
+                exportsInFlight.remove(file.getAbsolutePath());
+            }
         }, "pralume-export-download");
         t.setDaemon(true);
         t.start();
@@ -3504,7 +3668,15 @@ public class MainActivity extends Activity {
                 }
                 ContentValues done = new ContentValues();
                 done.put(MediaStore.MediaColumns.IS_PENDING, 0);
-                getContentResolver().update(uri, done, null, null);
+                int updated = getContentResolver()
+                        .update(uri, done, null, null);
+                if (updated <= 0) {
+                    try {
+                        getContentResolver().delete(uri, null, null);
+                    } catch (Throwable ignored) {
+                    }
+                    return null;
+                }
                 return file.getName();
             }
             File dir = new File(Environment.getExternalStoragePublicDirectory(
@@ -3528,6 +3700,9 @@ public class MainActivity extends Activity {
                     out.write(buffer, 0, read);
                 }
                 out.flush();
+            } catch (Throwable e) {
+                target.delete();
+                return null;
             }
             return target.getName();
         } catch (Throwable t) {
@@ -3638,7 +3813,12 @@ public class MainActivity extends Activity {
             return;
         }
         lastDownloadsRefreshAt = now;
-        showDownloads();
+        if (downloadsVisibleProfile != null
+                && profileId.equals(downloadsVisibleProfile.id)) {
+            showDownloadsFor(downloadsVisibleProfile);
+        } else {
+            showDownloads();
+        }
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -3734,6 +3914,7 @@ public class MainActivity extends Activity {
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
         try {
             suppressNextLock = true;
+            suppressLockSince = System.currentTimeMillis();
             startActivityForResult(
                     Intent.createChooser(intent, Lang.t(this, "Buka")),
                     REQ_FILE_CHOOSER);
@@ -3761,6 +3942,7 @@ public class MainActivity extends Activity {
                 .setPositiveButton(Lang.t(this, "Buka"), (d, w) -> {
                     try {
                         suppressNextLock = true;
+            suppressLockSince = System.currentTimeMillis();
                         startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
                     } catch (Throwable e) {
                         suppressNextLock = false;
@@ -4068,6 +4250,35 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         cancelPrewarm();
+        if (fileCallback != null) {
+            try {
+                fileCallback.onReceiveValue(null);
+            } catch (Throwable ignored) {
+            }
+            fileCallback = null;
+        }
+        for (ActiveDownload item
+                : new ArrayList<>(activeDownloads.values())) {
+            item.cancelled = true;
+            try {
+                if (item.cancelAction != null) {
+                    item.cancelAction.run();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        activeDownloads.clear();
+        for (Session session : sessions.values()) {
+            if (session.loadRetryRunnable != null) {
+                root.removeCallbacks(session.loadRetryRunnable);
+            }
+            if (session.loadWatchdogRunnable != null) {
+                root.removeCallbacks(session.loadWatchdogRunnable);
+            }
+            if (session.findRunnable != null) {
+                root.removeCallbacks(session.findRunnable);
+            }
+        }
         if (networkCallback != null) {
             try {
                 ConnectivityManager cm = (ConnectivityManager)
