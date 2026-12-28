@@ -2824,7 +2824,7 @@ public class MainActivity extends Activity {
     }
 
     private void showChangelog() {
-        String text = "Privat Muse v2.9.9 — Update perbaikan bug";
+        String text = "Privat Muse v3.0.1 — Update perbaikan bug";
         showDialog(new AlertDialog.Builder(this)
                 .setTitle(Lang.t(this, "Catatan rilis"))
                 .setMessage(text)
@@ -3028,13 +3028,27 @@ public class MainActivity extends Activity {
                                    ActiveDownload item, String blobUrl,
                                    String contentDisposition, String mimeType) {
         final File[] targetHolder = new File[1];
+        final File[] reservedHolder = new File[1];
         final FileOutputStream[] outHolder = new FileOutputStream[1];
+        // Potongan blob ditulis berurutan di thread penulis khusus agar
+        // UI tidak tersendat penulisan berkas besar.
+        final java.util.concurrent.ExecutorService blobWriter =
+                java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "pralume-blob-writer");
+                    t.setDaemon(true);
+                    return t;
+                });
         item.cancelAction = () -> {
             session.engine.cancelBlobRead();
+            blobWriter.shutdownNow();
             closeQuietly(outHolder[0]);
             outHolder[0] = null;
             if (targetHolder[0] != null && targetHolder[0].exists()) {
                 targetHolder[0].delete();
+            }
+            if (reservedHolder[0] != null && reservedHolder[0].exists()
+                    && reservedHolder[0].length() == 0) {
+                reservedHolder[0].delete();
             }
         };
         session.engine.readBlob(blobUrl, new BrowserEngine.BlobCallback() {
@@ -3056,6 +3070,16 @@ public class MainActivity extends Activity {
             @Override
             public void onChunk(byte[] chunk, long done, long total,
                                 String blobMime) {
+                try {
+                    blobWriter.execute(() -> writeBlobChunk(chunk, done,
+                            total, blobMime));
+                } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                    // sudah dibatalkan
+                }
+            }
+
+            private void writeBlobChunk(byte[] chunk, long done, long total,
+                                        String blobMime) {
                 if (item.cancelled
                         || !activeDownloads.containsKey(item.key)) {
                     closeQuietly(outHolder[0]);
@@ -3094,13 +3118,15 @@ public class MainActivity extends Activity {
                                     + System.nanoTime() + ".part");
                         }
                         targetHolder[0] = part;
+                        reservedHolder[0] = target;
                         item.partialFile = part;
                         item.fileName = target.getName();
                         outHolder[0] = new FileOutputStream(part);
                     }
                     outHolder[0].write(chunk);
                     updateDownloadSpeed(item, done, total);
-                    refreshDownloadsIfVisible(profile.id);
+                    runOnUiThread(() ->
+                            refreshDownloadsIfVisible(profile.id));
                 } catch (Throwable t) {
                     closeQuietly(outHolder[0]);
                     outHolder[0] = null;
@@ -3111,6 +3137,14 @@ public class MainActivity extends Activity {
 
             @Override
             public void onDone(long total, String blobMime) {
+                try {
+                    blobWriter.execute(() -> finishBlob(total, blobMime));
+                } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                }
+                blobWriter.shutdown();
+            }
+
+            private void finishBlob(long total, String blobMime) {
                 if (item.cancelled
                         || !activeDownloads.containsKey(item.key)) {
                     closeQuietly(outHolder[0]);
@@ -3138,6 +3172,7 @@ public class MainActivity extends Activity {
                         File part = new File(dir, target.getName()
                                 + ".part");
                         targetHolder[0] = part;
+                        reservedHolder[0] = target;
                         item.partialFile = part;
                         item.fileName = target.getName();
                         outHolder[0] = new FileOutputStream(part);
@@ -3146,13 +3181,10 @@ public class MainActivity extends Activity {
                     outHolder[0].close();
                     outHolder[0] = null;
                     File part = targetHolder[0];
-                    String finalName = part.getName().endsWith(".part")
-                            ? part.getName().substring(0,
-                                    part.getName().length() - 5)
-                            : part.getName();
-                    File finalFile = DownloadHelper.uniqueFile(
-                            part.getParentFile(), finalName);
-                    if (!part.renameTo(finalFile)) {
+                    File finalFile = reservedHolder[0];
+                    if (finalFile == null
+                            || !DownloadHelper.renameOntoReserved(
+                                    part, finalFile)) {
                         finalFile = part;
                     }
                     finishDownload(profile, item, finalFile);
@@ -3165,6 +3197,14 @@ public class MainActivity extends Activity {
 
             @Override
             public void onError(String msg) {
+                try {
+                    blobWriter.execute(() -> failBlob(msg));
+                } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                }
+                blobWriter.shutdown();
+            }
+
+            private void failBlob(String msg) {
                 if (item.cancelled
                         || !activeDownloads.containsKey(item.key)) {
                     closeQuietly(outHolder[0]);
@@ -3200,6 +3240,11 @@ public class MainActivity extends Activity {
      * daftar Unduhan bila ingin salinannya di Download/Privat Muse.
      */
     private void finishDownload(Profile profile, ActiveDownload item, File file) {
+        if (android.os.Looper.myLooper()
+                != android.os.Looper.getMainLooper()) {
+            runOnUiThread(() -> finishDownload(profile, item, file));
+            return;
+        }
         activeDownloads.remove(item.key);
         if (isDestroyed()) {
             return;
@@ -3216,6 +3261,11 @@ public class MainActivity extends Activity {
     }
 
     private void failDownload(Profile profile, ActiveDownload item, String msg) {
+        if (android.os.Looper.myLooper()
+                != android.os.Looper.getMainLooper()) {
+            runOnUiThread(() -> failDownload(profile, item, msg));
+            return;
+        }
         if (item.cancelled || !activeDownloads.containsKey(item.key)
                 || isDestroyed()) {
             return;
@@ -3235,6 +3285,21 @@ public class MainActivity extends Activity {
      * sudah bernama asli tidak pernah diubah. Mengembalikan berkas
      * yang berhasil diganti namanya.
      */
+    /** True bila ada "nama (1).ext" berisi di folder yang sama. */
+    private boolean hasNumberedSibling(File f) {
+        try {
+            String name = f.getName();
+            int dot = name.lastIndexOf('.');
+            String base = dot > 0 ? name.substring(0, dot) : name;
+            String ext = dot > 0 ? name.substring(dot) : "";
+            File sibling = new File(f.getParentFile(),
+                    base + " (1)" + ext);
+            return sibling.isFile() && sibling.length() > 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private List<File> repairDownloadFileNames(Profile profile) {
         List<File> repaired = new ArrayList<>();
         try {
@@ -3281,14 +3346,25 @@ public class MainActivity extends Activity {
                 if (activePaths.contains(f.getAbsolutePath())) {
                     continue;
                 }
+                if (f.length() == 0 && hasNumberedSibling(f)) {
+                    // Sisa placeholder reservasi lama: berkas aslinya
+                    // tersimpan sebagai "nama (1).ext".
+                    if (f.delete()) {
+                        repaired.add(f);
+                    }
+                    continue;
+                }
                 String desired = desiredRepairedName(f);
                 if (desired == null || desired.equals(f.getName())) {
                     continue;
                 }
                 File target = DownloadHelper.uniqueFile(dir, desired);
-                if (f.renameTo(target)) {
+                if (DownloadHelper.renameOntoReserved(f, target)) {
                     repaired.add(target);
                 } else {
+                    if (target.exists() && target.length() == 0) {
+                        target.delete();
+                    }
                     allRenamed = false;
                 }
             }
