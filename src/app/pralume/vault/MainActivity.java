@@ -2597,6 +2597,11 @@ public class MainActivity extends Activity {
             return;
         }
         final Profile profile = p;
+        final int keepScrollY = profile.id != null
+                && profile.id.equals(downloadsVisibleProfileId)
+                && content != null && content.getChildCount() > 0
+                && content.getChildAt(0) instanceof ScrollView
+                ? ((ScrollView) content.getChildAt(0)).getScrollY() : 0;
         onProfileList = false;
         browserVisible = false;
         downloadsVisibleProfileId = profile.id;
@@ -2739,6 +2744,13 @@ public class MainActivity extends Activity {
         sb.append("WebView ").append(device.webViewPackage)
                 .append(" ").append(device.webViewVersion).append("\n");
         sb.append("Multi-profile: ").append(device.multiProfile).append("\n");
+        sb.append("Blokir WebRTC: ")
+                .append(settings.blockWebRtc() ? "menyala" : "mati")
+                .append(", perlindungan ")
+                .append(BrowserEngine.documentStartSupported()
+                        ? "penuh (sebelum skrip halaman)"
+                        : "cadangan (WebView lama)")
+                .append("\n");
         try {
             ActivityManager am = (ActivityManager)
                     getSystemService(Context.ACTIVITY_SERVICE);
@@ -2812,144 +2824,7 @@ public class MainActivity extends Activity {
     }
 
     private void showChangelog() {
-        String text =
-                "v2.9.8 — Update perbaikan bug\n\n"
-                + "v2.9.7 — Audit & optimalkan semua bug\n"
-                + "• Unduhan, sesi, kunci, retry jaringan, dan video "
-                + "diperbaiki menyeluruh\n\n"
-                + "v2.9.6 — Fix putar video\n"
-                + "• Video lama yang macet loading sekarang bisa "
-                + "berputar dan layar penuh\n\n"
-                + "v2.9.5 — Warna status profil\n"
-                + "• Cincin dan titik avatar: hijau Aktif, kuning "
-                + "Hangat, abu-biru Dingin\n\n"
-                + "v2.9.4 — Unduhan tidak otomatis ke HP\n"
-                + "• Berkas selesai unduh tetap di daftar Unduhan; "
-                + "salinan ke Download/Privat Muse hanya saat kamu "
-                + "menekan Simpan ke HP\n\n"
-                + "v2.9.3 — Avatar profil anti-duplikat\n"
-                + "• Inisial tabrakan otomatis dibedakan dari nama "
-                + "(Almurup06 jadi A6, Almurup02 jadi A2)\n"
-                + "• Tiap profil pola latar avatar unik selain warna\n\n"
-                + "v2.9.2 — Koneksi lebih stabil\n"
-                + "• Gangguan sesaat dicoba ulang otomatis dengan jeda "
-                + "naik sebelum layar error\n"
-                + "• Saat offline halaman dari cache tetap dibuka, "
-                + "online lagi halaman gagal dimuat ulang sendiri\n"
-                + "• Unduhan yang putus di tengah dicoba ulang terbatas\n\n"
-                + "v2.9.1 — Loading lebih cepat\n"
-                + "• Sesi latar selesai dimuat sebelum dijeda, jadi "
-                + "ganti profil langsung tampil\n"
-                + "• Aplikasi membuka lebih ringan, drawer dan daftar "
-                + "profil lebih responsif\n"
-                + "• Perbaikan bug progres popup, progress bar macet, "
-                + "dan cari teks yang memindai tiap huruf\n\n"
-                + "v2.9.0 — Blokir WebRTC\n"
-                + "• Sakelar baru di Settings, bawaan menyala: IP lokal "
-                + "WiFi/HP tidak bocor ke halaman lewat WebRTC\n"
-                + "• Chat, login, dan unduhan tetap normal; panggilan "
-                + "suara/video di halaman web tidak jalan selama "
-                + "terblokir\n\n"
-                + "v2.8.4 — Subjudul drawer\n"
-                + "• Tulisan di bawah nama Privat Muse diganti menjadi "
-                + "\"Browser Privat Muse\" di semua bahasa\n\n"
-                + "v2.8.3 — Unduhan maksimal: nama asli berkas\n"
-                + "• Nama berkas kini sesuai aslinya: atribut download "
-                + "halaman, File.name, label tombol, Content-Disposition, "
-                + "dan URL ditangkap sebelum unduhan blob/data/HTTPS "
-                + "dimulai, tidak lagi generik \"unduhan\" tanpa ekstensi\n"
-                + "• Ekstensi dibuktikan isi berkas (magic bytes + "
-                + "direktori ZIP): APK/PDF/PNG/ZIP/DOCX/dll tetap benar "
-                + "walau server memberi MIME generik octet-stream\n"
-                + "• Berkas lama bernama generik diperbaiki otomatis saat "
-                + "daftar Unduhan dibuka; APK lama diberi nama label + "
-                + "versi dari dalam paketnya dan salinan bernama benar "
-                + "disimpan ke Download/Privat Muse saat kamu menekan "
-                + "Simpan ke HP\n"
-                + "• Kartu unduhan berjalan menampilkan kecepatan + sisa "
-                + "waktu dan tombol Batal; berkas sebagian dibersihkan\n"
-                + "• Buka berkas .apk langsung ke installer sistem, "
-                + "Bagikan/Simpan ke HP memakai MIME yang benar, ketuk "
-                + "notifikasi unduhan membuka daftar Unduhan profil itu\n\n"
-                + "v2.8.2 — Fix bug unduhan blob\n"
-                + "• Halaman mencabut blob URL seketika sesudah klik unduh, "
-                + "sehingga unduhan blob selalu gagal dibaca. Sekarang "
-                + "objek Blob ditangkap saat dibuat di halaman internal "
-                + "(4 terakhir, maks 100 MB) dan dibaca dari tangkapan "
-                + "itu; fetch blob URL hanya cadangan\n\n"
-                + "v2.8.1 — Ikon bulat Sharingan\n"
-                + "• Ikon maskot devil kini bulat kompatibel semua HP: "
-                + "adaptive icon Android 8+ dan ikon bulat transparan "
-                + "untuk launcher lama\n"
-                + "• Mata lebih lebar merah pola tomoe seperti Sharingan, "
-                + "senyum lebar bergigi drakula\n\n"
-                + "v2.8.0 — Fix unduhan & simpan di HP\n"
-                + "• Unduhan HTTPS kini membawa cookie sesi profil ini "
-                + "hanya saat mengunduh, jadi berkas berlogin tidak "
-                + "ditolak server; cookie tidak disimpan/ditampilkan\n"
-                + "• Unduhan blob: dan data: dari halaman kini didukung\n"
-                + "• Hasil unduhan bisa disalin ke folder Download/Privat Muse "
-                + "di HP, terlihat di File Manager; tombol Simpan ke HP "
-                + "di daftar Unduhan untuk berkas lama\n"
-                + "• User-Agent unduhan diteruskan apa adanya, nama "
-                + "berkas tanpa ekstensi dilengkapi dari tipe berkas\n\n"
-                + "v2.7.2 — Ikon maskot devil api biru\n"
-                + "• Ikon aplikasi diganti maskot bulu krem versi devil: "
-                + "dua tanduk hitam, bola api hitam-biru, api hitam dan "
-                + "biru epik 2K\n\n"
-                + "v2.7.1 — Ikon devil\n"
-                + "• Ikon aplikasi baru: huruf M kaca biru-ungu realistis "
-                + "bertanduk dua, mata menyala, senyum nakal\n"
-                + "• Desain orisinal terinspirasi spark AI, bukan logo "
-                + "resmi Muse/Meta; aplikasi tetap tidak resmi\n\n"
-                + "v2.7.0 — Stabil ±10 profil\n"
-                + "• Prewarm hanya profil disematkan, sebelumnya, dan 3 "
-                + "paling baru dipakai; profil jarang disentuh tetap dingin\n"
-                + "• Prewarm diam 15 detik sesudah ganti profil manual, "
-                + "interval lebih renggang bila profil 8+\n"
-                + "• Batas sesi hangat menyesuaikan jumlah profil dan RAM "
-                + "tersedia nyata\n"
-                + "• Perbaikan onTrimMemory: UI tersembunyi tidak lagi "
-                + "mengosongkan sesi hangat\n"
-                + "• Gagal buat sesi dicoba lagi sekali sesudah sesi "
-                + "hangat lain dibebaskan; state dingin maks 12\n\n"
-                + "v2.6.1 — Google dihapus\n"
-                + "• Layanan Google tidak kompatibel dan alurnya tetap "
-                + "membuka browser sistem, jadi baris Google, sakelar "
-                + "Settings, dan allowlist host Google dihapus\n"
-                + "• Tautan Google kembali seperti situs eksternal lain: "
-                + "konfirmasi buka di luar Privat Muse\n\n"
-                + "v2.5.0 — Foto profil per profil\n"
-                + "• Tekan lama profil > Foto profil: pilih foto dari galeri "
-                + "atau hapus foto\n"
-                + "• Foto dipotong lingkaran di drawer, daftar profil, dan "
-                + "shortcut ikon aplikasi; tersimpan lokal 256x256\n\n"
-                + "v2.4.1 — Nama menu lebih ringkas\n"
-                + "• Keamanan & status perangkat menjadi Settings\n"
-                + "• Unduhan profil aktif menjadi Unduhan\n"
-                + "• Riwayat pindah ke Settings > Logs\n\n"
-                + "v2.4.0 — Polish & Stabilitas\n"
-                + "• Avatar inisial 2 huruf + warna unik antar-profil\n"
-                + "• Drawer: kepala ringkas, ikon menu, status berwarna, "
-                + "cari profil bila >5, urutan terakhir dipakai\n"
-                + "• Tekan lama profil: menu cepat buka/semat/edit/unduhan/"
-                + "riwayat/hapus\n"
-                + "• Tekan lama tombol menu: lompat ke profil sebelumnya\n"
-                + "• Catatan rilis + salin laporan crash di Diagnostik\n\n"
-                + "v2.3.0 — Profesional + Produktivitas\n"
-                + "• Status Aktif/Hangat/Dingin, avatar, sematkan+cari profil\n"
-                + "• Mode baterai Irit/Seimbang/Performa, buka profil "
-                + "terakhir otomatis, pulihkan halaman terakhir\n"
-                + "• Shortcut ikon aplikasi, tautan muse.ai, diagnostik\n"
-                + "• Download manager + notifikasi, cari di halaman, zoom "
-                + "teks per profil, riwayat sesi, layar gagal muat + "
-                + "muat ulang otomatis saat online\n\n"
-                + "v2.1.0 — Optimasi ±10 profil irit baterai\n"
-                + "• Tiga tingkat sesi aktif/hangat/dingin, prewarm sadar "
-                + "baterai, perlindungan RAM kritis\n\n"
-                + "v2.0.0 — Multi Muse\n"
-                + "• Sesi keep-alive anti force-close ganti profil, nama "
-                + "Privat Muse";
+        String text = "Privat Muse v2.9.9 — Update perbaikan bug";
         showDialog(new AlertDialog.Builder(this)
                 .setTitle(Lang.t(this, "Catatan rilis"))
                 .setMessage(text)
