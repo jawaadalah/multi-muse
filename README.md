@@ -1,25 +1,25 @@
 <div align="center">
 
-<img src="assets/logo.webp?v=1" width="220" alt="Multi Muse logo">
+<img src="assets/logo.webp?v=1" width="220" alt="Privat Muse logo">
 
-# Multi Muse
+# Privat Muse
 
 **Browser Privat Muse** — satu aplikasi untuk banyak akun muse.ai, tiap akun punya ruangnya sendiri.
 
-![Version](https://img.shields.io/badge/version-2.9.7-1F6FEB?style=for-the-badge&labelColor=0A1931)
+![Version](https://img.shields.io/badge/version-2.9.8-1F6FEB?style=for-the-badge&labelColor=0A1931)
 ![Android](https://img.shields.io/badge/Android-7.0%2B-1F6FEB?style=for-the-badge&labelColor=0A1931)
 ![by Jawaadalah](https://img.shields.io/badge/by-Jawaadalah-1F6FEB?style=for-the-badge&labelColor=0A1931)
 
 </div>
 
-> Multi Muse adalah proyek independen dan bukan aplikasi resmi Meta,
+> Privat Muse adalah proyek independen dan bukan aplikasi resmi Meta,
 > tidak berafiliasi dengan Meta maupun Anthropic. Gunakan hanya untuk
 > akun yang memang berhak kamu pakai.
 
 ## Unduh
 
 APK terbaru ada di [Releases](https://github.com/jawaadalah/multi-muse/releases):
-**MultiMuse-v2.9.7.apk**. Pasang menimpa versi sebelumnya tanpa
+**PrivatMuse-v2.9.8.apk**. Pasang menimpa versi sebelumnya tanpa
 uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 
 ## Fungsi & manfaat
@@ -44,7 +44,7 @@ uninstall — profil, sesi login, dan unduhanmu tetap utuh.
   nama aslinya dan ekstensi yang benar, lengkap dengan progres,
   kecepatan, sisa waktu, dan tombol Batal. Berkas tetap di daftar
   Unduhan sampai kamu menekan **Simpan ke HP** untuk menyalinnya ke
-  folder `Download/Multi Muse`, dan berkas `.apk` bisa langsung
+  folder `Download/Privat Muse`, dan berkas `.apk` bisa langsung
   dibuka ke installer dari daftar Unduhan.
 - **Kenali profilmu sekilas.** Beri nama dan foto berbeda untuk tiap
   profil, semat yang paling sering dipakai, dan cari profil dengan
@@ -68,9 +68,9 @@ uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 
 ## Cara menggunakan
 
-1. Unduh **MultiMuse-v2.9.7.apk** dari halaman Releases, lalu pasang
+1. Unduh **PrivatMuse-v2.9.8.apk** dari halaman Releases, lalu pasang
    di HP Android kamu.
-2. Buka Multi Muse dan buat profil pertama, misalnya beri nama
+2. Buka Privat Muse dan buat profil pertama, misalnya beri nama
    sesuai akunnya.
 3. Login ke muse.ai di dalam profil itu seperti biasa.
 4. Untuk akun lain, buat profil baru dan login dengan akun tersebut.
@@ -82,6 +82,6 @@ uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 7. Berkas yang diunduh dari halaman mana pun masuk ke daftar
    **Unduhan**; dari sana berkas bisa dibuka atau dibagikan, dan
    tekan **Simpan ke HP** bila ingin salinannya di folder
-   `Download/Multi Muse`.
+   `Download/Privat Muse`.
 8. Atur bahasa, tema, mode baterai, Blokir WebRTC, dan kunci
    aplikasi di **Settings** sesuai seleramu.
