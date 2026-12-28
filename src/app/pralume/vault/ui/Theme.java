@@ -29,7 +29,7 @@ import android.widget.TextView;
 import app.pralume.vault.R;
 
 /**
- * Tema Multi Muse: bawaan biru, TANPA oranye (keputusan user 25 Des 2026,
+ * Tema Privat Muse: bawaan biru, TANPA oranye (keputusan user 25 Des 2026,
  * menggantikan aksen oranye bawaan dokumen spek). Lima varian warna berbeda
  * (biru, ungu, hijau zamrud, merah rubi, putih salju) bisa
  * dipilih di layar Keamanan; pilihan tersimpan di SettingsStore dan
@@ -768,7 +768,7 @@ public final class Theme {
             iv.setImageResource(R.mipmap.ic_launcher);
         } catch (Throwable ignored) {
         }
-        iv.setContentDescription("Multi Muse");
+        iv.setContentDescription("Privat Muse");
         iv.setLayoutParams(new LinearLayout.LayoutParams(
                 dp(ctx, sizeDp), dp(ctx, sizeDp)));
         return iv;

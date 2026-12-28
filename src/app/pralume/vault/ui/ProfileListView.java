@@ -84,7 +84,7 @@ public final class ProfileListView {
         LinearLayout.LayoutParams titlesLp = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         titlesLp.leftMargin = Theme.dp(ctx, 14);
-        titles.addView(Theme.text(ctx, "Multi Muse", 30, Theme.TEXT, true));
+        titles.addView(Theme.text(ctx, "Privat Muse", 30, Theme.TEXT, true));
         titles.addView(Theme.text(ctx,
                 Lang.t(ctx, "Sesi terpisah untuk tiap akun muse.ai."),
                 15, Theme.MUTED, false));

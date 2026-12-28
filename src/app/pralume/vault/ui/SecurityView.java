@@ -524,7 +524,7 @@ public final class SecurityView {
                 "Kunci aplikasi adalah gerbang akses, bukan enkripsi atas cookie atau data WebView.",
                 "Aplikasi tidak menyimpan kata sandi, cookie, token, atau OTP; sesi hidup di profil WebView masing-masing.",
                 "Tanpa proxy, spoofing lokasi, atau penyamaran User-Agent. Alamat IP dan lokasi jaringan tetap apa adanya.",
-                "Unduhan memakai cookie sesi profil ini hanya saat mengunduh (tidak disimpan atau ditampilkan aplikasi); salinan ke Download/Multi Muse hanya saat kamu menekan Simpan ke HP.",
+                "Unduhan memakai cookie sesi profil ini hanya saat mengunduh (tidak disimpan atau ditampilkan aplikasi); salinan ke Download/Privat Muse hanya saat kamu menekan Simpan ke HP.",
                 "Tidak ada notifikasi push seperti aplikasi resmi.",
         };
         for (int i = 0; i < lines.length; i++) {

@@ -254,10 +254,10 @@ public final class Lang {
                 "Choose a profile first.", "Elige primero un perfil.",
                 "Escolha um perfil primeiro.", "Önce bir profil seçin.",
                 "Hãy chọn một hồ sơ trước.");
-        put(m, "Buka di luar Multi Muse?",
-                "Open outside Multi Muse?", "¿Abrir fuera de Multi Muse?",
-                "Abrir fora do Multi Muse?", "Multi Muse dışında açılsın mı?",
-                "Mở bên ngoài Multi Muse?");
+        put(m, "Buka di luar Privat Muse?",
+                "Open outside Privat Muse?", "¿Abrir fuera de Privat Muse?",
+                "Abrir fora do Privat Muse?", "Privat Muse dışında açılsın mı?",
+                "Mở bên ngoài Privat Muse?");
         put(m, "Tautan ini dibuka di browser sistem.",
                 "This link will open in the system browser.",
                 "Este enlace se abrirá en el navegador del sistema.",
@@ -592,18 +592,18 @@ public final class Lang {
                 "Download cancelled", "Descarga cancelada",
                 "Download cancelado", "İndirme iptal edildi",
                 "Đã hủy tải xuống");
-        put(m, "Sudah ada di Download/Multi Muse",
-                "Already in Download/Multi Muse",
-                "Ya está en Download/Multi Muse",
-                "Já está em Download/Multi Muse",
-                "Zaten Download/Multi Muse klasöründe",
-                "Đã có trong Download/Multi Muse");
-        put(m, "Izinkan Multi Muse memasang aplikasi, lalu ketuk Buka lagi.",
-                "Allow Multi Muse to install apps, then tap Open again.",
-                "Permite que Multi Muse instale aplicaciones y toca Abrir otra vez.",
-                "Permita que o Multi Muse instale aplicativos e toque em Abrir novamente.",
-                "Multi Muse uygulamasının uygulama yüklemesine izin verin, sonra tekrar Aç'a dokunun.",
-                "Hãy cho phép Multi Muse cài đặt ứng dụng, rồi chạm Mở lại.");
+        put(m, "Sudah ada di Download/Privat Muse",
+                "Already in Download/Privat Muse",
+                "Ya está en Download/Privat Muse",
+                "Já está em Download/Privat Muse",
+                "Zaten Download/Privat Muse klasöründe",
+                "Đã có trong Download/Privat Muse");
+        put(m, "Izinkan Privat Muse memasang aplikasi, lalu ketuk Buka lagi.",
+                "Allow Privat Muse to install apps, then tap Open again.",
+                "Permite que Privat Muse instale aplicaciones y toca Abrir otra vez.",
+                "Permita que o Privat Muse instale aplicativos e toque em Abrir novamente.",
+                "Privat Muse uygulamasının uygulama yüklemesine izin verin, sonra tekrar Aç'a dokunun.",
+                "Hãy cho phép Privat Muse cài đặt ứng dụng, rồi chạm Mở lại.");
         put(m, "Unduhan selesai",
                 "Download finished", "Descarga finalizada",
                 "Download concluído", "İndirme tamamlandı",
@@ -614,30 +614,30 @@ public final class Lang {
                 "Toque em Salvar no celular para copiar para Downloads.",
                 "Download klasörüne kopyalamak için Telefona kaydet'e dokun.",
                 "Chạm Lưu vào điện thoại để sao chép vào Download.");
-        put(m, "Hasil unduhan tetap di sini; tekan Simpan ke HP untuk menyalinnya ke folder Download/Multi Muse.",
-                "Downloads stay here; tap Save to phone to copy them to the Download/Multi Muse folder.",
-                "Las descargas se quedan aquí; toca Guardar en el teléfono para copiarlas a la carpeta Download/Multi Muse.",
-                "Os downloads ficam aqui; toque em Salvar no celular para copiá-los para a pasta Download/Multi Muse.",
-                "İndirilenler burada kalır; Download/Multi Muse klasörüne kopyalamak için Telefona kaydet'e dokun.",
-                "Tệp tải xuống ở lại đây; chạm Lưu vào điện thoại để sao chép vào thư mục Download/Multi Muse.");
-        put(m, "Unduhan memakai cookie sesi profil ini hanya saat mengunduh (tidak disimpan atau ditampilkan aplikasi); salinan ke Download/Multi Muse hanya saat kamu menekan Simpan ke HP.",
-                "Downloads use this profile's session cookie only while downloading (never stored or shown by the app); a copy goes to Download/Multi Muse only when you tap Save to phone.",
-                "Las descargas usan la cookie de sesión de este perfil solo al descargar (la app nunca la guarda ni la muestra); la copia va a Download/Multi Muse solo cuando tocas Guardar en el teléfono.",
-                "Os downloads usam o cookie de sessão deste perfil apenas durante o download (o app nunca o guarda nem o mostra); a cópia vai para Download/Multi Muse apenas quando você toca em Salvar no celular.",
-                "İndirmeler bu profilin oturum çerezini yalnızca indirme sırasında kullanır (uygulama asla saklamaz veya göstermez); kopya, yalnızca Telefona kaydet'e dokunduğunda Download/Multi Muse klasörüne gider.",
-                "Tải xuống chỉ dùng cookie phiên của hồ sơ này khi đang tải (ứng dụng không bao giờ lưu hay hiển thị); bản sao chỉ vào Download/Multi Muse khi bạn chạm Lưu vào điện thoại.");
+        put(m, "Hasil unduhan tetap di sini; tekan Simpan ke HP untuk menyalinnya ke folder Download/Privat Muse.",
+                "Downloads stay here; tap Save to phone to copy them to the Download/Privat Muse folder.",
+                "Las descargas se quedan aquí; toca Guardar en el teléfono para copiarlas a la carpeta Download/Privat Muse.",
+                "Os downloads ficam aqui; toque em Salvar no celular para copiá-los para a pasta Download/Privat Muse.",
+                "İndirilenler burada kalır; Download/Privat Muse klasörüne kopyalamak için Telefona kaydet'e dokun.",
+                "Tệp tải xuống ở lại đây; chạm Lưu vào điện thoại để sao chép vào thư mục Download/Privat Muse.");
+        put(m, "Unduhan memakai cookie sesi profil ini hanya saat mengunduh (tidak disimpan atau ditampilkan aplikasi); salinan ke Download/Privat Muse hanya saat kamu menekan Simpan ke HP.",
+                "Downloads use this profile's session cookie only while downloading (never stored or shown by the app); a copy goes to Download/Privat Muse only when you tap Save to phone.",
+                "Las descargas usan la cookie de sesión de este perfil solo al descargar (la app nunca la guarda ni la muestra); la copia va a Download/Privat Muse solo cuando tocas Guardar en el teléfono.",
+                "Os downloads usam o cookie de sessão deste perfil apenas durante o download (o app nunca o guarda nem o mostra); a cópia vai para Download/Privat Muse apenas quando você toca em Salvar no celular.",
+                "İndirmeler bu profilin oturum çerezini yalnızca indirme sırasında kullanır (uygulama asla saklamaz veya göstermez); kopya, yalnızca Telefona kaydet'e dokunduğunda Download/Privat Muse klasörüne gider.",
+                "Tải xuống chỉ dùng cookie phiên của hồ sơ này khi đang tải (ứng dụng không bao giờ lưu hay hiển thị); bản sao chỉ vào Download/Privat Muse khi bạn chạm Lưu vào điện thoại.");
         put(m, "Simpan ke HP",
                 "Save to phone", "Guardar en el teléfono", "Salvar no celular",
                 "Telefona kaydet", "Lưu vào điện thoại");
-        put(m, "Tersimpan di Download/Multi Muse",
-                "Saved to Download/Multi Muse", "Guardado en Download/Multi Muse", "Salvo em Download/Multi Muse",
-                "Download/Multi Muse klasörüne kaydedildi", "Đã lưu vào Download/Multi Muse");
-        put(m, "Hasil unduhan juga disalin ke folder Download/Multi Muse di HP.",
-                "Downloads are also copied to the Download/Multi Muse folder on your phone.", "Las descargas también se copian a la carpeta Download/Multi Muse del teléfono.", "Os downloads também são copiados para a pasta Download/Multi Muse do celular.",
-                "İndirmeler telefondaki Download/Multi Muse klasörüne de kopyalanır.", "Tệp tải xuống cũng được sao chép vào thư mục Download/Multi Muse trên điện thoại.");
-        put(m, "Unduhan memakai cookie sesi profil ini hanya saat mengunduh (tidak disimpan atau ditampilkan aplikasi) dan salinannya disimpan di Download/Multi Muse.",
-                "Downloads use this profile's session cookie only while downloading (never stored or shown by the app) and a copy is saved to Download/Multi Muse.", "Las descargas usan la cookie de sesión de este perfil solo durante la descarga (la app nunca la guarda ni la muestra) y una copia se guarda en Download/Multi Muse.", "Os downloads usam o cookie de sessão deste perfil apenas durante o download (nunca armazenado ou exibido pelo app) e uma cópia é salva em Download/Multi Muse.",
-                "İndirmeler bu profilin oturum çerezini yalnızca indirme sırasında kullanır (uygulama asla saklamaz veya göstermez) ve bir kopya Download/Multi Muse klasörüne kaydedilir.", "Tải xuống chỉ dùng cookie phiên của hồ sơ này trong lúc tải (ứng dụng không bao giờ lưu hay hiển thị) và một bản sao được lưu vào Download/Multi Muse.");
+        put(m, "Tersimpan di Download/Privat Muse",
+                "Saved to Download/Privat Muse", "Guardado en Download/Privat Muse", "Salvo em Download/Privat Muse",
+                "Download/Privat Muse klasörüne kaydedildi", "Đã lưu vào Download/Privat Muse");
+        put(m, "Hasil unduhan juga disalin ke folder Download/Privat Muse di HP.",
+                "Downloads are also copied to the Download/Privat Muse folder on your phone.", "Las descargas también se copian a la carpeta Download/Privat Muse del teléfono.", "Os downloads também são copiados para a pasta Download/Privat Muse do celular.",
+                "İndirmeler telefondaki Download/Privat Muse klasörüne de kopyalanır.", "Tệp tải xuống cũng được sao chép vào thư mục Download/Privat Muse trên điện thoại.");
+        put(m, "Unduhan memakai cookie sesi profil ini hanya saat mengunduh (tidak disimpan atau ditampilkan aplikasi) dan salinannya disimpan di Download/Privat Muse.",
+                "Downloads use this profile's session cookie only while downloading (never stored or shown by the app) and a copy is saved to Download/Privat Muse.", "Las descargas usan la cookie de sesión de este perfil solo durante la descarga (la app nunca la guarda ni la muestra) y una copia se guarda en Download/Privat Muse.", "Os downloads usam o cookie de sessão deste perfil apenas durante o download (nunca armazenado ou exibido pelo app) e uma cópia é salva em Download/Privat Muse.",
+                "İndirmeler bu profilin oturum çerezini yalnızca indirme sırasında kullanır (uygulama asla saklamaz veya göstermez) ve bir kopya Download/Privat Muse klasörüne kaydedilir.", "Tải xuống chỉ dùng cookie phiên của hồ sơ này trong lúc tải (ứng dụng không bao giờ lưu hay hiển thị) và một bản sao được lưu vào Download/Privat Muse.");
         return m;
     }
 
