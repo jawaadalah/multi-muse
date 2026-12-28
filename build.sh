@@ -11,7 +11,7 @@ fi
 BT="$SDK_ROOT/build-tools/34.0.0"
 AJAR="$SDK_ROOT/platforms/android-34/android.jar"
 cd "$(dirname "$0")"
-OUT_APK="PrivatMuse-v2.9.8.apk"
+OUT_APK="PrivatMuse-v2.9.9.apk"
 
 # --- unit test NavigationPolicy (murni JVM) ---
 mkdir -p build/test-classes
