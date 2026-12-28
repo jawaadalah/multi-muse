@@ -896,7 +896,7 @@ public class MainActivity extends Activity {
         logoLp.gravity = Gravity.CENTER_HORIZONTAL;
         box.addView(logo, logoLp);
         box.addView(Theme.spacer(this, 18));
-        TextView title = Theme.text(this, "Multi Muse", 28, Theme.TEXT, true);
+        TextView title = Theme.text(this, "Privat Muse", 28, Theme.TEXT, true);
         title.setGravity(Gravity.CENTER);
         box.addView(title);
         box.addView(Theme.spacer(this, 8));
@@ -1127,7 +1127,7 @@ public class MainActivity extends Activity {
             box.setBackgroundColor(Theme.BG);
             int pad = Theme.dp(this, 28);
             box.setPadding(pad, pad, pad, pad);
-            box.addView(Theme.text(this, "Multi Muse", 24, Theme.TEXT, true));
+            box.addView(Theme.text(this, "Privat Muse", 24, Theme.TEXT, true));
             box.addView(Theme.spacer(this, 10));
             String msg = t == null ? "" : t.getClass().getSimpleName()
                     + (t.getMessage() == null ? "" : ": " + t.getMessage());
@@ -2266,7 +2266,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams headTitlesLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         headTitlesLp.leftMargin = Theme.dp(this, 12);
-        headTitles.addView(Theme.text(this, "Multi Muse", 22, Theme.TEXT, true));
+        headTitles.addView(Theme.text(this, "Privat Muse", 22, Theme.TEXT, true));
         TextView headSub = Theme.text(this,
                 Lang.t(this, "Browser Privat Muse"),
                 11, Theme.MUTED, false);
@@ -2727,10 +2727,10 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         try {
             PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
-            sb.append("Multi Muse ").append(info.versionName)
+            sb.append("Privat Muse ").append(info.versionName)
                     .append(" (").append(info.versionCode).append(")\n");
         } catch (Throwable ignored) {
-            sb.append("Multi Muse\n");
+            sb.append("Privat Muse\n");
         }
         DeviceInfo.Info device = DeviceInfo.collect(this);
         sb.append("Android ").append(device.androidVersion)
@@ -2803,7 +2803,7 @@ public class MainActivity extends Activity {
                     getSystemService(Context.CLIPBOARD_SERVICE);
             if (clipboard != null) {
                 clipboard.setPrimaryClip(ClipData.newPlainText(
-                        "Multi Muse diagnostics", buildDiagnostics()));
+                        "Privat Muse diagnostics", buildDiagnostics()));
                 toast(Lang.t(this, "Laporan diagnostik disalin."));
             }
         } catch (Throwable t) {
@@ -2813,7 +2813,8 @@ public class MainActivity extends Activity {
 
     private void showChangelog() {
         String text =
-                "v2.9.7 — Audit & optimalkan semua bug\n"
+                "v2.9.8 — Update perbaikan bug\n\n"
+                + "v2.9.7 — Audit & optimalkan semua bug\n"
                 + "• Unduhan, sesi, kunci, retry jaringan, dan video "
                 + "diperbaiki menyeluruh\n\n"
                 + "v2.9.6 — Fix putar video\n"
@@ -2824,7 +2825,7 @@ public class MainActivity extends Activity {
                 + "Hangat, abu-biru Dingin\n\n"
                 + "v2.9.4 — Unduhan tidak otomatis ke HP\n"
                 + "• Berkas selesai unduh tetap di daftar Unduhan; "
-                + "salinan ke Download/Multi Muse hanya saat kamu "
+                + "salinan ke Download/Privat Muse hanya saat kamu "
                 + "menekan Simpan ke HP\n\n"
                 + "v2.9.3 — Avatar profil anti-duplikat\n"
                 + "• Inisial tabrakan otomatis dibedakan dari nama "
@@ -2850,7 +2851,7 @@ public class MainActivity extends Activity {
                 + "suara/video di halaman web tidak jalan selama "
                 + "terblokir\n\n"
                 + "v2.8.4 — Subjudul drawer\n"
-                + "• Tulisan di bawah nama Multi Muse diganti menjadi "
+                + "• Tulisan di bawah nama Privat Muse diganti menjadi "
                 + "\"Browser Privat Muse\" di semua bahasa\n\n"
                 + "v2.8.3 — Unduhan maksimal: nama asli berkas\n"
                 + "• Nama berkas kini sesuai aslinya: atribut download "
@@ -2863,7 +2864,7 @@ public class MainActivity extends Activity {
                 + "• Berkas lama bernama generik diperbaiki otomatis saat "
                 + "daftar Unduhan dibuka; APK lama diberi nama label + "
                 + "versi dari dalam paketnya dan salinan bernama benar "
-                + "disimpan ke Download/Multi Muse saat kamu menekan "
+                + "disimpan ke Download/Privat Muse saat kamu menekan "
                 + "Simpan ke HP\n"
                 + "• Kartu unduhan berjalan menampilkan kecepatan + sisa "
                 + "waktu dan tombol Batal; berkas sebagian dibersihkan\n"
@@ -2887,7 +2888,7 @@ public class MainActivity extends Activity {
                 + "hanya saat mengunduh, jadi berkas berlogin tidak "
                 + "ditolak server; cookie tidak disimpan/ditampilkan\n"
                 + "• Unduhan blob: dan data: dari halaman kini didukung\n"
-                + "• Hasil unduhan bisa disalin ke folder Download/Multi Muse "
+                + "• Hasil unduhan bisa disalin ke folder Download/Privat Muse "
                 + "di HP, terlihat di File Manager; tombol Simpan ke HP "
                 + "di daftar Unduhan untuk berkas lama\n"
                 + "• User-Agent unduhan diteruskan apa adanya, nama "
@@ -2917,7 +2918,7 @@ public class MainActivity extends Activity {
                 + "membuka browser sistem, jadi baris Google, sakelar "
                 + "Settings, dan allowlist host Google dihapus\n"
                 + "• Tautan Google kembali seperti situs eksternal lain: "
-                + "konfirmasi buka di luar Multi Muse\n\n"
+                + "konfirmasi buka di luar Privat Muse\n\n"
                 + "v2.5.0 — Foto profil per profil\n"
                 + "• Tekan lama profil > Foto profil: pilih foto dari galeri "
                 + "atau hapus foto\n"
@@ -2948,7 +2949,7 @@ public class MainActivity extends Activity {
                 + "baterai, perlindungan RAM kritis\n\n"
                 + "v2.0.0 — Multi Muse\n"
                 + "• Sesi keep-alive anti force-close ganti profil, nama "
-                + "Multi Muse";
+                + "Privat Muse";
         showDialog(new AlertDialog.Builder(this)
                 .setTitle(Lang.t(this, "Catatan rilis"))
                 .setMessage(text)
@@ -2976,7 +2977,7 @@ public class MainActivity extends Activity {
                     getSystemService(Context.CLIPBOARD_SERVICE);
             if (clipboard != null) {
                 clipboard.setPrimaryClip(ClipData.newPlainText(
-                        "Multi Muse crash report", sb.toString()));
+                        "Privat Muse crash report", sb.toString()));
                 toast(Lang.t(this, "Laporan crash disalin."));
             }
         } catch (Throwable t) {
@@ -3009,7 +3010,7 @@ public class MainActivity extends Activity {
                 // Muse, sesudah itu ketuk Buka lagi -> installer sistem
                 // tetap meminta konfirmasi instal seperti biasa.
                 toast(Lang.t(this,
-                        "Izinkan Multi Muse memasang aplikasi, lalu ketuk Buka lagi."));
+                        "Izinkan Privat Muse memasang aplikasi, lalu ketuk Buka lagi."));
                 Intent settingsIntent = new Intent(
                         Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + getPackageName()));
@@ -3321,7 +3322,7 @@ public class MainActivity extends Activity {
     /**
      * Selesai: berkas tetap di folder unduhan profil aplikasi.
      * TIDAK disalin otomatis ke HP; user menekan Simpan ke HP di
-     * daftar Unduhan bila ingin salinannya di Download/Multi Muse.
+     * daftar Unduhan bila ingin salinannya di Download/Privat Muse.
      */
     private void finishDownload(Profile profile, ActiveDownload item, File file) {
         activeDownloads.remove(item.key);
@@ -3550,7 +3551,7 @@ public class MainActivity extends Activity {
         return ".zip";
     }
 
-    /** Nama dari label + versi di dalam APK, mis. "Multi Muse 2.8.2.apk". */
+    /** Nama dari label + versi di dalam APK, mis. "Privat Muse 2.8.2.apk". */
     private String apkArchiveName(File f) {
         try {
             PackageInfo info = getPackageManager()
@@ -3597,8 +3598,8 @@ public class MainActivity extends Activity {
                 exportsInFlight.remove(file.getAbsolutePath());
                 if (savedName != null) {
                     toast(Lang.t(MainActivity.this, alreadySaved[0]
-                            ? "Sudah ada di Download/Multi Muse"
-                            : "Tersimpan di Download/Multi Muse")
+                            ? "Sudah ada di Download/Privat Muse"
+                            : "Tersimpan di Download/Privat Muse")
                             + ": " + savedName);
                 } else {
                     toast("Gagal menyalin ke Download: " + file.getName()
@@ -3614,7 +3615,7 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Salin berkas ke folder publik Download/Multi Muse.
+     * Salin berkas ke folder publik Download/Privat Muse.
      * Android 10+: MediaStore tanpa izin. Android 9 ke bawah: folder
      * publik langsung (butuh izin penyimpanan yang diminta terpisah).
      * Mengembalikan nama tampil hasil salinan, atau null bila gagal.
@@ -3639,7 +3640,7 @@ public class MainActivity extends Activity {
                     values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
                 }
                 values.put(MediaStore.MediaColumns.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS + "/Multi Muse");
+                        Environment.DIRECTORY_DOWNLOADS + "/Privat Muse");
                 values.put(MediaStore.MediaColumns.IS_PENDING, 1);
                 Uri uri = getContentResolver().insert(
                         MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
@@ -3680,7 +3681,7 @@ public class MainActivity extends Activity {
                 return file.getName();
             }
             File dir = new File(Environment.getExternalStoragePublicDirectory(
-                    Environment.DIRECTORY_DOWNLOADS), "Multi Muse");
+                    Environment.DIRECTORY_DOWNLOADS), "Privat Muse");
             if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
                 return null;
             }
@@ -3710,7 +3711,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** True bila salinan nama+ukuran sama sudah ada di Download/Multi Muse. */
+    /** True bila salinan nama+ukuran sama sudah ada di Download/Privat Muse. */
     private boolean publicDownloadExists(File file) {
         Cursor cursor = null;
         try {
@@ -3722,7 +3723,7 @@ public class MainActivity extends Activity {
                     MediaStore.MediaColumns.DISPLAY_NAME + "=? AND "
                             + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
                     new String[]{file.getName(),
-                            Environment.DIRECTORY_DOWNLOADS + "/Multi Muse%"},
+                            Environment.DIRECTORY_DOWNLOADS + "/Privat Muse%"},
                     null);
             if (cursor == null) {
                 return false;
@@ -3936,7 +3937,7 @@ public class MainActivity extends Activity {
         externalDialogShowing = true;
         String host = NavigationPolicy.hostOf(url);
         boolean shown = showDialog(new AlertDialog.Builder(this)
-                .setTitle(Lang.t(this, "Buka di luar Multi Muse?"))
+                .setTitle(Lang.t(this, "Buka di luar Privat Muse?"))
                 .setMessage((host != null ? host + "\n" : "")
                         + Lang.t(this, "Tautan ini dibuka di browser sistem."))
                 .setPositiveButton(Lang.t(this, "Buka"), (d, w) -> {
