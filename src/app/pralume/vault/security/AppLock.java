@@ -125,7 +125,7 @@ public final class AppLock {
     // API >= 28 saja; pemanggil menjaga Build.VERSION.SDK_INT.
     private static void promptBiometric(Activity activity, final Callback cb) {
         BiometricPrompt.Builder builder = new BiometricPrompt.Builder(activity)
-                .setTitle("Buka kunci Multi Muse")
+                .setTitle("Buka kunci Privat Muse")
                 .setSubtitle("Gunakan biometrik atau kredensial perangkat");
         if (Build.VERSION.SDK_INT >= 30) {
             // setAllowedAuthenticators hanya ada API 30+. Dengan
@@ -180,7 +180,7 @@ public final class AppLock {
                 return;
             }
             Intent intent = keyguard.createConfirmDeviceCredentialIntent(
-                    "Buka kunci Multi Muse",
+                    "Buka kunci Privat Muse",
                     "Gunakan PIN/pola/sandi perangkat untuk melanjutkan");
             if (intent == null) {
                 cb.onFailed("Kunci layar perangkat belum diatur. Aktifkan "
