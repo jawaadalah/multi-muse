@@ -526,6 +526,27 @@ public final class DownloadHelper {
         return target;
     }
 
+    /**
+     * Pindahkan berkas .part ke target yang sudah direservasi
+     * uniqueFile (placeholder 0 byte). Placeholder dihapus dulu agar
+     * rename tidak gagal dan tidak tertinggal berkas kosong dobel.
+     */
+    public static boolean renameOntoReserved(File from, File reserved) {
+        if (from == null || reserved == null) {
+            return false;
+        }
+        try {
+            if (reserved.exists()) {
+                if (reserved.length() > 0 || !reserved.delete()) {
+                    return false;
+                }
+            }
+            return from.renameTo(reserved);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     // ---------- inti unduhan (thread latar) ----------
 
     private static final class DownloadException extends Exception {
@@ -737,10 +758,16 @@ public final class DownloadHelper {
                         throw new DownloadException("Unduhan dibatalkan.");
                     }
                     postProgress(main, cb, progressName, total, progressTotal);
-                    // Nama tujuan bisa baru terisi selama unduhan berjalan.
-                    target = uniqueFile(dir, name);
+                    // Nama bisa berubah dari isi berkas; reservasi lama
+                    // dilepas agar tidak tertinggal placeholder 0 byte.
+                    if (!target.getName().equals(name)) {
+                        if (target.exists() && target.length() == 0) {
+                            target.delete();
+                        }
+                        target = uniqueFile(dir, name);
+                    }
                     verifyInside(dirCanonical, target);
-                    if (!temp.renameTo(target)) {
+                    if (!renameOntoReserved(temp, target)) {
                         throw new DownloadException("Berkas unduhan tidak bisa disimpan.");
                     }
                     return target;
