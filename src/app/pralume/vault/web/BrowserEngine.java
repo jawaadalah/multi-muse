@@ -32,7 +32,7 @@ import app.pralume.vault.data.Profile;
 import app.pralume.vault.data.SettingsStore;
 
 /**
- * Mesin WebView satu profil Multi Muse.
+ * Mesin WebView satu profil Privat Muse.
  *
  * Isolasi sesi memakai AndroidX WebKit Multi-Profile: profil WebView
  * dipasang SEBELUM navigasi apa pun dan cookie pihak ketiga dimatikan lewat
@@ -88,7 +88,7 @@ public final class BrowserEngine {
     static final String WEBRTC_BLOCK_SCRIPT =
             "(function(){try{"
             + "var blocked=function(){throw new DOMException("
-            + "'WebRTC diblokir Multi Muse','NotAllowedError');};"
+            + "'WebRTC diblokir Privat Muse','NotAllowedError');};"
             + "['RTCPeerConnection','webkitRTCPeerConnection',"
             + "'mozRTCPeerConnection'].forEach(function(k){"
             + "try{Object.defineProperty(window,k,"
