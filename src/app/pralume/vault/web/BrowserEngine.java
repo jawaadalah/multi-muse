@@ -158,7 +158,7 @@ public final class BrowserEngine {
 
     private static Boolean documentStartSupported;
 
-    private static boolean documentStartSupported() {
+    public static boolean documentStartSupported() {
         if (documentStartSupported == null) {
             try {
                 documentStartSupported = WebViewFeature.isFeatureSupported(
