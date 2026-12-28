@@ -40,6 +40,7 @@ public final class AppLock {
 
     /** Callback menunggu hasil keyguard (jalur API &lt; 28 / fallback). */
     private static volatile Callback pendingKeyguardCallback;
+    private static volatile long pendingKeyguardSinceMs;
 
     private AppLock() {
     }
@@ -109,6 +110,10 @@ public final class AppLock {
         }
         Callback cb = pendingKeyguardCallback;
         pendingKeyguardCallback = null;
+        if (cb != null && System.currentTimeMillis()
+                - pendingKeyguardSinceMs > 120_000L) {
+            cb = null; // hasil lama kedaluwarsa, jangan buka kunci
+        }
         if (cb != null) {
             try {
                 if (resultCode == Activity.RESULT_OK) {
@@ -188,6 +193,7 @@ public final class AppLock {
                 return;
             }
             pendingKeyguardCallback = cb;
+            pendingKeyguardSinceMs = System.currentTimeMillis();
             activity.startActivityForResult(intent, REQ_KEYGUARD);
         } catch (Throwable e) {
             pendingKeyguardCallback = null;
