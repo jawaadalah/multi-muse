@@ -225,6 +225,19 @@ public class MainActivity extends Activity {
         settings = new SettingsStore(this);
         Theme.applyPalette(settings.themeId());
         applySystemBars();
+        // Panaskan Safe Browsing sejak awal agar pemeriksaan halaman
+        // pertama tidak menunggu inisialisasi.
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            try {
+                android.webkit.WebView.startSafeBrowsing(this,
+                        success -> { });
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            android.webkit.WebView.setWebContentsDebuggingEnabled(false);
+        } catch (Throwable ignored) {
+        }
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Theme.BG);
@@ -2844,7 +2857,7 @@ public class MainActivity extends Activity {
     }
 
     private void showChangelog() {
-        String text = "Privat Muse v3.1.0 — Update perbaikan bug";
+        String text = "Privat Muse v3.2.0 — Update perbaikan bug";
         showDialog(new AlertDialog.Builder(this)
                 .setTitle(Lang.t(this, "Catatan rilis"))
                 .setMessage(text)
@@ -3908,6 +3921,11 @@ public class MainActivity extends Activity {
         }
         externalDialogShowing = true;
         String host = NavigationPolicy.hostOf(url);
+        if (host == null) {
+            int colon = url.indexOf(':');
+            host = colon > 0 ? url.substring(0, colon) + ":"
+                    : null;
+        }
         boolean shown = showDialog(new AlertDialog.Builder(this)
                 .setTitle(Lang.t(this, "Buka di luar Privat Muse?"))
                 .setMessage((host != null ? host + "\n" : "")
@@ -3916,16 +3934,48 @@ public class MainActivity extends Activity {
                     try {
                         suppressNextLock = true;
             suppressLockSince = System.currentTimeMillis();
-                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                        openExternalCompat(url);
                     } catch (Throwable e) {
                         suppressNextLock = false;
-                        toast("Tidak bisa membuka tautan ini.");
                     }
                 })
                 .setNegativeButton(Lang.t(this, "Batal"), null)
                 .setOnDismissListener(d -> externalDialogShowing = false));
         if (!shown) {
             externalDialogShowing = false;
+        }
+    }
+
+
+    /** Buka tautan luar sekompatibel mungkin di aplikasi sistem. */
+    private void openExternalCompat(String url) {
+        try {
+            if (url != null && url.toLowerCase(java.util.Locale.ROOT)
+                    .startsWith("intent:")) {
+                Intent intent = Intent.parseUri(url,
+                        Intent.URI_INTENT_SCHEME);
+                intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                intent.setComponent(null);
+                intent.setSelector(null);
+                try {
+                    startActivity(intent);
+                    return;
+                } catch (Throwable noApp) {
+                    String fallback = intent.getStringExtra(
+                            "browser_fallback_url");
+                    if (fallback != null && (fallback.startsWith("https://")
+                            || fallback.startsWith("http://"))) {
+                        startActivity(new Intent(Intent.ACTION_VIEW,
+                                Uri.parse(fallback)));
+                        return;
+                    }
+                    throw noApp;
+                }
+            }
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Throwable e) {
+            suppressNextLock = false;
+            toast("Tidak bisa membuka tautan ini.");
         }
     }
 
