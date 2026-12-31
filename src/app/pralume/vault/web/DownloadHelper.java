@@ -470,7 +470,9 @@ public final class DownloadHelper {
         return token;
     }
 
-    /** Simpan URL data: (base64 / percent-encoded) ke folder profil. */
+    /** Simpan URL data: (base64 / percent-encoded) ke folder profil.
+     *  Dekode bertahap per potongan ke berkas .part agar berkas besar
+     *  tidak utuh di memori (aman RAM 6 GB). */
     private static File saveDataUrl(Context ctx, Profile profile, String url,
                                     String contentDisposition, String mimeType,
                                     String suggestedName,
@@ -485,45 +487,106 @@ public final class DownloadHelper {
         }
         String header = url.substring(5, comma).toLowerCase(Locale.ROOT);
         String payload = url.substring(comma + 1);
+        boolean base64 = header.endsWith(";base64")
+                || header.contains(";base64;");
         String mime = mimeType;
         if (mime == null || mime.trim().isEmpty()) {
             String fromHeader = header.replace(";base64", "").trim();
             mime = fromHeader.isEmpty() ? "text/plain" : fromHeader;
         }
-        byte[] bytes;
-        if (header.endsWith(";base64") || header.contains(";base64;")) {
-            if (payload.length() > MAX_BYTES * 4 / 3 + 1024) {
-                throw new DownloadException("Berkas lebih besar dari batas 200 MB.");
-            }
-            bytes = android.util.Base64.decode(payload,
-                    android.util.Base64.DEFAULT);
-        } else {
-            if (payload.length() > MAX_BYTES) {
-                throw new DownloadException(
-                        "Berkas lebih besar dari batas 200 MB.");
-            }
-            bytes = percentDecode(payload, StandardCharsets.UTF_8)
-                    .getBytes(StandardCharsets.UTF_8);
-        }
-        if (bytes.length > MAX_BYTES) {
+        long approxTotal = base64 ? payload.length() * 3L / 4L
+                : payload.length();
+        if (approxTotal > MAX_BYTES + 1024) {
             throw new DownloadException("Berkas lebih besar dari batas 200 MB.");
         }
         File dir = ProfileRepository.downloadsDir(ctx, profile.id);
         if (!dir.exists() && !dir.mkdirs() && !dir.exists()) {
             throw new DownloadException("Folder unduhan profil tidak bisa dibuat.");
         }
-        String name = ensureExtension(
-                sanitizeFileName(null, contentDisposition, mime, suggestedName),
-                mime, bytes, bytes.length);
-        File target = uniqueFile(dir, name);
-        verifyInside(dir.getCanonicalPath(), target);
-        postProgress(main, cb, name, 0, bytes.length);
-        try (FileOutputStream out = new FileOutputStream(target)) {
-            out.write(bytes);
-            out.flush();
+        File part = null;
+        File target = null;
+        String name = null;
+        long written = 0;
+        try {
+            java.io.OutputStream out = null;
+            try {
+                int chunkChars = 256 * 1024;
+                for (int off = 0; off < payload.length() || off == 0;) {
+                    if (token != null && token.isCancelled()) {
+                        throw new DownloadException("Unduhan dibatalkan.");
+                    }
+                    int end = Math.min(payload.length(), off + chunkChars);
+                    if (!base64 && end < payload.length()) {
+                        // Jangan belah urutan %XX di batas potongan.
+                        if (payload.charAt(end - 1) == '%') {
+                            end -= 1;
+                        } else if (end >= 2
+                                && payload.charAt(end - 2) == '%') {
+                            end -= 2;
+                        }
+                    }
+                    String piece = payload.substring(off, end);
+                    byte[] bytes;
+                    if (base64) {
+                        // Potongan sejajar kelipatan 4 agar dekode sah;
+                        // potongan terakhir boleh apa adanya.
+                        bytes = android.util.Base64.decode(piece,
+                                android.util.Base64.DEFAULT);
+                    } else {
+                        bytes = percentDecode(piece, StandardCharsets.UTF_8)
+                                .getBytes(StandardCharsets.UTF_8);
+                    }
+                    if (out == null) {
+                        name = ensureExtension(sanitizeFileName(null,
+                                contentDisposition, mime, suggestedName),
+                                mime, bytes, bytes.length);
+                        target = uniqueFile(dir, name);
+                        verifyInside(dir.getCanonicalPath(), target);
+                        part = new File(dir, target.getName() + ".part");
+                        if (part.exists()) {
+                            part = new File(dir, target.getName() + "."
+                                    + System.nanoTime() + ".part");
+                        }
+                        out = new FileOutputStream(part);
+                        postProgress(main, cb, name, 0, approxTotal);
+                    }
+                    written += bytes.length;
+                    if (written > MAX_BYTES) {
+                        throw new DownloadException(
+                                "Berkas lebih besar dari batas 200 MB.");
+                    }
+                    out.write(bytes);
+                    postProgress(main, cb, name, written, approxTotal);
+                    off = end;
+                    if (end >= payload.length()) {
+                        break;
+                    }
+                }
+                if (out != null) {
+                    out.flush();
+                }
+            } finally {
+                if (out != null) {
+                    try { out.close(); } catch (Throwable ignored) { }
+                }
+            }
+            if (part == null || target == null
+                    || !renameOntoReserved(part, target)) {
+                throw new DownloadException(
+                        "Berkas unduhan tidak bisa disimpan.");
+            }
+            postProgress(main, cb, name, written, written);
+            return target;
+        } catch (Exception e) {
+            if (part != null && part.exists()) {
+                part.delete();
+            }
+            if (target != null && target.exists()
+                    && target.length() == 0) {
+                target.delete();
+            }
+            throw e;
         }
-        postProgress(main, cb, name, bytes.length, bytes.length);
-        return target;
     }
 
     /**
