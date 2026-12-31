@@ -29,6 +29,15 @@ public final class NavigationPolicyTest {
 
 
     public static void main(String[] args) {
+        // Skema aplikasi: konfirmasi buka di luar, subframe blokir.
+        decide("tel", "tel:+628123456789", false, true, Decision.EXTERNAL_CONFIRM);
+        decide("mailto", "mailto:halo@example.com", false, true, Decision.EXTERNAL_CONFIRM);
+        decide("geo", "geo:-7.4,112.7", false, true, Decision.EXTERNAL_CONFIRM);
+        decide("intent", "intent://scan#Intent;scheme=zxing;end", false, true, Decision.EXTERNAL_CONFIRM);
+        decide("tel subframe", "tel:+628123456789", false, false, Decision.BLOCK);
+        decide("javascript", "javascript:alert(1)", false, true, Decision.BLOCK);
+        decide("file", "file:///etc/passwd", false, true, Decision.BLOCK);
+
         // Internal: muse.ai + subdomain + rantai login Meta.
         decide("muse.ai", "https://muse.ai/", false, true, Decision.INTERNAL);
         decide("subdomain muse", "https://app.muse.ai/chat", false, true, Decision.INTERNAL);
@@ -85,7 +94,7 @@ public final class NavigationPolicyTest {
         decide("javascript", "javascript:alert(1)", false, true, Decision.BLOCK);
         decide("file", "file:///etc/passwd", false, true, Decision.BLOCK);
         decide("data", "data:text/html;base64,SGVsbG8=", false, true, Decision.BLOCK);
-        decide("intent", "intent://scan#Intent;scheme=zxing;end", false, true, Decision.BLOCK);
+        decide("intent", "intent://scan#Intent;scheme=zxing;end", false, true, Decision.EXTERNAL_CONFIRM);
         decide("blob", "blob:https://muse.ai/550e8400-e29b-41d4-a716-446655440000",
                 false, true, Decision.BLOCK);
         decide("content", "content://com.example.provider/file", false, true, Decision.BLOCK);
