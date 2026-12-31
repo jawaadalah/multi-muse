@@ -6,7 +6,7 @@
 
 **Browser Privat Muse** — satu aplikasi untuk banyak akun muse.ai, tiap akun punya ruangnya sendiri.
 
-![Version](https://img.shields.io/badge/version-3.0.1-1F6FEB?style=for-the-badge&labelColor=0A1931)
+![Version](https://img.shields.io/badge/version-3.1.0-1F6FEB?style=for-the-badge&labelColor=0A1931)
 ![Android](https://img.shields.io/badge/Android-7.0%2B-1F6FEB?style=for-the-badge&labelColor=0A1931)
 ![by Jawaadalah](https://img.shields.io/badge/by-Jawaadalah-1F6FEB?style=for-the-badge&labelColor=0A1931)
 
@@ -19,7 +19,7 @@
 ## Unduh
 
 APK terbaru ada di [Releases](https://github.com/jawaadalah/multi-muse/releases):
-**PrivatMuse-v3.0.1.apk**. Pasang menimpa versi sebelumnya tanpa
+**PrivatMuse-v3.1.0.apk**. Pasang menimpa versi sebelumnya tanpa
 uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 
 ## Fungsi & manfaat
@@ -68,7 +68,7 @@ uninstall — profil, sesi login, dan unduhanmu tetap utuh.
 
 ## Cara menggunakan
 
-1. Unduh **PrivatMuse-v3.0.1.apk** dari halaman Releases, lalu pasang
+1. Unduh **PrivatMuse-v3.1.0.apk** dari halaman Releases, lalu pasang
    di HP Android kamu.
 2. Buka Privat Muse dan buat profil pertama, misalnya beri nama
    sesuai akunnya.
