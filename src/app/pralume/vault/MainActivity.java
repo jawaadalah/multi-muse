@@ -1953,6 +1953,20 @@ public class MainActivity extends Activity {
             int profileCount = safeCount();
             if (profileCount >= 8) {
                 limit = Math.min(limit, "performa".equals(mode) ? 5 : 4);
+                ActivityManager amRam = (ActivityManager)
+                        getSystemService(Context.ACTIVITY_SERVICE);
+                if (amRam != null) {
+                    ActivityManager.MemoryInfo ramInfo =
+                            new ActivityManager.MemoryInfo();
+                    amRam.getMemoryInfo(ramInfo);
+                    long totalGb = ramInfo.totalMem
+                            / (1024L * 1024L * 1024L);
+                    if (totalGb >= 5 && totalGb < 8) {
+                        // Tuning RAM 6 GB: 10 profil tetap ringan.
+                        limit = Math.min(limit,
+                                "performa".equals(mode) ? 4 : 3);
+                    }
+                }
             }
             ActivityManager am = (ActivityManager)
                     getSystemService(Context.ACTIVITY_SERVICE);
@@ -2592,6 +2606,10 @@ public class MainActivity extends Activity {
     }
 
     private void showDownloadsFor(Profile p) {
+        showDownloadsFor(p, true);
+    }
+
+    private void showDownloadsFor(Profile p, boolean runRepair) {
         if (p == null) {
             toast(Lang.t(this, "Pilih profil dulu."));
             return;
@@ -2615,15 +2633,17 @@ public class MainActivity extends Activity {
         // Muse hanya terjadi saat user menekan Simpan ke HP.
         // Repair nama lama + bersih .part yatim di thread latar agar
         // membuka daftar tidak tersendat pemindaian ZIP/APK.
-        Thread repairThread = new Thread(() -> {
+        Thread repairThread = !runRepair ? null : new Thread(() -> {
             List<File> repaired = repairDownloadFileNames(profile);
             if (!repaired.isEmpty()) {
                 runOnUiThread(() ->
                         refreshDownloadsIfVisible(profile.id, true));
             }
         }, "pralume-repair-downloads");
-        repairThread.setDaemon(true);
-        repairThread.start();
+        if (repairThread != null) {
+            repairThread.setDaemon(true);
+            repairThread.start();
+        }
         List<DownloadsView.ActiveDownload> active = new ArrayList<>();
         for (ActiveDownload item : activeDownloads.values()) {
             if (profile.id.equals(item.profileId)) {
@@ -2824,7 +2844,7 @@ public class MainActivity extends Activity {
     }
 
     private void showChangelog() {
-        String text = "Privat Muse v3.0.1 — Update perbaikan bug";
+        String text = "Privat Muse v3.1.0 — Update perbaikan bug";
         showDialog(new AlertDialog.Builder(this)
                 .setTitle(Lang.t(this, "Catatan rilis"))
                 .setMessage(text)
@@ -3761,13 +3781,14 @@ public class MainActivity extends Activity {
             return;
         }
         long now = System.currentTimeMillis();
-        if (!force && now - lastDownloadsRefreshAt < 700) {
+        if (!force && now - lastDownloadsRefreshAt < 1000) {
             return;
         }
         lastDownloadsRefreshAt = now;
         if (downloadsVisibleProfile != null
                 && profileId.equals(downloadsVisibleProfile.id)) {
-            showDownloadsFor(downloadsVisibleProfile);
+            // Refresh progres ringan: tanpa pemindaian repair ulang.
+            showDownloadsFor(downloadsVisibleProfile, false);
         } else {
             showDownloads();
         }
