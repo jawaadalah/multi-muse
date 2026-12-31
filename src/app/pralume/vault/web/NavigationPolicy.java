@@ -57,6 +57,15 @@ public final class NavigationPolicy {
         }
         scheme = scheme.toLowerCase(Locale.ROOT);
         if (!scheme.equals("https") && !scheme.equals("http")) {
+            // Skema aplikasi umum (telepon/email/SMS/peta/toko/intent)
+            // kompatibel dibuka di aplikasi sistem sesudah konfirmasi;
+            // skema berbahaya (javascript/file/data/blob) tetap blokir.
+            if (isMainFrame && (scheme.equals("tel")
+                    || scheme.equals("mailto") || scheme.equals("sms")
+                    || scheme.equals("smsto") || scheme.equals("geo")
+                    || scheme.equals("market") || scheme.equals("intent"))) {
+                return Decision.EXTERNAL_CONFIRM;
+            }
             return Decision.BLOCK;
         }
 

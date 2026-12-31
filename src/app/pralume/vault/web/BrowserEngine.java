@@ -929,6 +929,34 @@ public final class BrowserEngine {
             wv.onResume();
         } catch (Throwable ignored) {
         }
+        repaint(wv);
+    }
+
+    /**
+     * Sesi hangat yang dijeda kadang kembali dengan area isi kosong
+     * (SPA muse.ai tidak menggambar ulang daftar virtualnya).
+     * Paksa layout + gambar ulang + beri tahu halaman ukuran berubah.
+     */
+    private void repaint(WebView wv) {
+        if (wv == null) {
+            return;
+        }
+        try {
+            wv.requestLayout();
+            wv.invalidate();
+            wv.post(() -> {
+                try {
+                    wv.invalidate();
+                    wv.evaluateJavascript(
+                            "window.dispatchEvent(new Event('resize'));"
+                            + "window.dispatchEvent(new Event("
+                            + "'orientationchange'));",
+                            null);
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     public boolean isDestroyed() {
@@ -1201,7 +1229,34 @@ public final class BrowserEngine {
                 ? WebSettings.LOAD_DEFAULT
                 : WebSettings.LOAD_CACHE_ELSE_NETWORK);
         s.setOffscreenPreRaster(true);
-
+        // Paket Pro WebView v3.2.0: render, kompatibilitas, keamanan
+        // eksplisit (tidak mengandalkan bawaan yang bisa berubah).
+        s.setSupportZoom(true);
+        s.setBuiltInZoomControls(true);
+        s.setDisplayZoomControls(false);
+        s.setLoadsImagesAutomatically(true);
+        s.setBlockNetworkImage(false);
+        s.setBlockNetworkLoads(false);
+        s.setMinimumFontSize(8);
+        s.setMinimumLogicalFontSize(8);
+        s.setNeedInitialFocus(false);
+        try {
+            s.setSavePassword(false);
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.FORCE_DARK)) {
+                // Halaman muse.ai punya dark mode sendiri; jangan
+                // dipaksa gelap dobel oleh WebView.
+                androidx.webkit.WebSettingsCompat.setForceDark(s,
+                        androidx.webkit.WebSettingsCompat.FORCE_DARK_OFF);
+            }
+        } catch (Throwable ignored) {
+        }
+        // Latar sewarna halaman gelap muse.ai: tidak ada kedip
+        // putih saat ganti profil / halaman dimuat.
+        wv.setBackgroundColor(0xFF171717);
         wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         wv.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         if (Build.VERSION.SDK_INT >= 26) {
@@ -1350,6 +1405,7 @@ public final class BrowserEngine {
             super.onPageFinished(view, url);
             injectWebRtcBlockFallback(view);
             injectBlobHook(view);
+            repaint(view);
             if (view == webView && listener != null) {
                 try {
                     listener.onPageFinished(url, view.getTitle());
