@@ -28,6 +28,10 @@ public final class SecurityView {
 
         void onToggleBlockWebRtc(boolean v);
 
+        void onToggleMicCamera(boolean v);
+
+        void onToggleWebTool(String tool, boolean v);
+
 
         void onToggleDomainLog(boolean v);
 
@@ -194,6 +198,84 @@ public final class SecurityView {
                     if (cb != null) {
                         cb.onToggleBlockWebRtc(isChecked);
                     }
+                });
+        card.addView(Theme.divider(ctx));
+        boolean micAllowed = ctx.checkSelfPermission(
+                android.Manifest.permission.RECORD_AUDIO)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        Theme.addSwitchRow(ctx, card,
+                Lang.t(ctx, "Izinkan mikrofon & kamera"),
+                Lang.t(ctx, "Dikte suara dan kamera muse.ai; "
+                        + "hanya untuk halaman muse.ai"),
+                micAllowed,
+                (buttonView, isChecked) -> {
+                    if (cb != null) {
+                        cb.onToggleMicCamera(isChecked);
+                    }
+                });
+        card.addView(Theme.divider(ctx));
+        Theme.addSwitchRow(ctx, card,
+                Lang.t(ctx, "Mode desktop"),
+                Lang.t(ctx, "Tampilan situs versi komputer"),
+                settings != null && settings.toolDesktopMode(),
+                (buttonView, isChecked) -> {
+                    if (cb != null) cb.onToggleWebTool("desktop", isChecked);
+                });
+        card.addView(Theme.divider(ctx));
+        Theme.addSwitchRow(ctx, card,
+                Lang.t(ctx, "JavaScript"),
+                Lang.t(ctx, "Matikan untuk halaman ringan tanpa skrip"),
+                settings == null || settings.toolJavaScript(),
+                (buttonView, isChecked) -> {
+                    if (cb != null) cb.onToggleWebTool("js", isChecked);
+                });
+        card.addView(Theme.divider(ctx));
+        Theme.addSwitchRow(ctx, card,
+                Lang.t(ctx, "Muat gambar"),
+                Lang.t(ctx, "Matikan untuk hemat data dan lebih cepat"),
+                settings == null || settings.toolImages(),
+                (buttonView, isChecked) -> {
+                    if (cb != null) cb.onToggleWebTool("images", isChecked);
+                });
+        card.addView(Theme.divider(ctx));
+        Theme.addSwitchRow(ctx, card,
+                Lang.t(ctx, "Mode gelap paksa"),
+                Lang.t(ctx, "Paksa halaman terang menjadi gelap"),
+                settings != null && settings.toolForceDark(),
+                (buttonView, isChecked) -> {
+                    if (cb != null) cb.onToggleWebTool("dark", isChecked);
+                });
+        card.addView(Theme.divider(ctx));
+        Theme.addSwitchRow(ctx, card,
+                Lang.t(ctx, "Cookie pihak ketiga"),
+                Lang.t(ctx, "Dibutuhkan ruang muse.ai; matikan untuk privasi"),
+                settings == null || settings.toolCookieThird(),
+                (buttonView, isChecked) -> {
+                    if (cb != null) cb.onToggleWebTool("cookie3", isChecked);
+                });
+        card.addView(Theme.divider(ctx));
+        Theme.addSwitchRow(ctx, card,
+                Lang.t(ctx, "Putar media otomatis"),
+                Lang.t(ctx, "Video dan audio langsung berputar"),
+                settings == null || settings.toolAutoplay(),
+                (buttonView, isChecked) -> {
+                    if (cb != null) cb.onToggleWebTool("autoplay", isChecked);
+                });
+        card.addView(Theme.divider(ctx));
+        Theme.addSwitchRow(ctx, card,
+                Lang.t(ctx, "Hemat data"),
+                Lang.t(ctx, "Utamakan cache, jaringan seperlunya"),
+                settings != null && settings.toolDataSaver(),
+                (buttonView, isChecked) -> {
+                    if (cb != null) cb.onToggleWebTool("datasaver", isChecked);
+                });
+        card.addView(Theme.divider(ctx));
+        Theme.addSwitchRow(ctx, card,
+                Lang.t(ctx, "Blokir popup"),
+                Lang.t(ctx, "Jendela baru dari halaman ditolak"),
+                settings != null && settings.toolBlockPopup(),
+                (buttonView, isChecked) -> {
+                    if (cb != null) cb.onToggleWebTool("popup", isChecked);
                 });
         card.addView(Theme.divider(ctx));
         Theme.addSwitchRow(ctx, card,
