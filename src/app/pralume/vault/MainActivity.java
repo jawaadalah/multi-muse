@@ -1483,6 +1483,12 @@ public class MainActivity extends Activity {
                     }
 
                     @Override
+                    public void onMicPermission(
+                            android.webkit.PermissionRequest request) {
+                        handleMicPermission(request);
+                    }
+
+                    @Override
                     public void onError(String msg) {
                         if (session == currentSession) {
                             toast(msg);
@@ -1909,6 +1915,15 @@ public class MainActivity extends Activity {
             }
             session.engine.resume();
             startSession(session);
+            // Gambar ulang sesudah layar benar-benar terpasang dan
+            // ter-layout, bukan sebelumnya (penyebab hitam saat
+            // membuka tautan/profil dari sesi hangat).
+            final Session shown = session;
+            session.screen.post(() -> {
+                if (shown == currentSession) {
+                    shown.engine.resume();
+                }
+            });
         } finally {
             switchingProfile = false;
         }
@@ -2508,6 +2523,38 @@ public class MainActivity extends Activity {
                     }
 
                     @Override
+                    public void onToggleMicCamera(boolean v) {
+                        if (v) {
+                            requestMicCameraPermissions();
+                        } else {
+                            toast("Matikan izin di Pengaturan HP > Aplikasi "
+                                    + "> Privat Muse > Izin.");
+                            try {
+                                Intent i = new Intent(
+                                        android.provider.Settings
+                                                .ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        android.net.Uri.parse("package:"
+                                                + getPackageName()));
+                                suppressNextLock = true;
+                                suppressLockSince = System.currentTimeMillis();
+                                startActivity(i);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void onToggleWebTool(String tool, boolean v) {
+                        settings.setWebTool(tool, v);
+                        for (Session session : sessions.values()) {
+                            if (session != null && session.engine != null) {
+                                session.engine.applyWebTools(
+                                        session == currentSession);
+                            }
+                        }
+                    }
+
+                    @Override
                     public void onToggleBlockWebRtc(boolean v) {
                         settings.setBlockWebRtc(v);
                         for (Session session : sessions.values()) {
@@ -2857,7 +2904,7 @@ public class MainActivity extends Activity {
     }
 
     private void showChangelog() {
-        String text = "Privat Muse v3.2.0 — Update perbaikan bug";
+        String text = "Privat Muse v3.2.9 — Update perbaikan bug";
         showDialog(new AlertDialog.Builder(this)
                 .setTitle(Lang.t(this, "Catatan rilis"))
                 .setMessage(text)
@@ -3976,6 +4023,111 @@ public class MainActivity extends Activity {
         } catch (Throwable e) {
             suppressNextLock = false;
             toast("Tidak bisa membuka tautan ini.");
+        }
+    }
+
+
+    private android.webkit.PermissionRequest pendingMicRequest;
+    private static final int REQ_MIC = 7101;
+
+
+    private void requestMicCameraPermissions() {
+        java.util.List<String> need = new java.util.ArrayList<>();
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            need.add(android.Manifest.permission.RECORD_AUDIO);
+        }
+        if (checkSelfPermission(android.Manifest.permission.CAMERA)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            need.add(android.Manifest.permission.CAMERA);
+        }
+        if (need.isEmpty()) {
+            toast("Mikrofon & kamera sudah diizinkan. "
+                    + "Muat ulang halaman lalu coba lagi.");
+            return;
+        }
+        requestPermissions(need.toArray(new String[0]), REQ_MIC);
+    }
+
+    private void handleMicPermission(
+            android.webkit.PermissionRequest request) {
+        try {
+            java.util.List<String> need = new java.util.ArrayList<>();
+            for (String r : request.getResources()) {
+                if (android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                        .equals(r) && checkSelfPermission(
+                        android.Manifest.permission.RECORD_AUDIO)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    need.add(android.Manifest.permission.RECORD_AUDIO);
+                }
+                if (android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                        .equals(r) && checkSelfPermission(
+                        android.Manifest.permission.CAMERA)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    need.add(android.Manifest.permission.CAMERA);
+                }
+            }
+            if (need.isEmpty()) {
+                grantMic(request);
+                return;
+            }
+            if (pendingMicRequest != null) {
+                try { pendingMicRequest.deny(); } catch (Throwable ignored) { }
+            }
+            pendingMicRequest = request;
+            requestPermissions(need.toArray(new String[0]), REQ_MIC);
+        } catch (Throwable t) {
+            try { request.deny(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private void grantMic(android.webkit.PermissionRequest request) {
+        java.util.List<String> grant = new java.util.ArrayList<>();
+        for (String r : request.getResources()) {
+            if (android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)
+                    && checkSelfPermission(
+                            android.Manifest.permission.RECORD_AUDIO)
+                            == android.content.pm.PackageManager
+                                    .PERMISSION_GRANTED) {
+                grant.add(r);
+            }
+            if (android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)
+                    && checkSelfPermission(android.Manifest.permission.CAMERA)
+                            == android.content.pm.PackageManager
+                                    .PERMISSION_GRANTED) {
+                grant.add(r);
+            }
+            if (android.webkit.PermissionRequest
+                    .RESOURCE_PROTECTED_MEDIA_ID.equals(r)) {
+                grant.add(r);
+            }
+        }
+        if (grant.isEmpty()) {
+            request.deny();
+        } else {
+            request.grant(grant.toArray(new String[0]));
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+            String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_MIC && pendingMicRequest == null) {
+            boolean mic = checkSelfPermission(
+                    android.Manifest.permission.RECORD_AUDIO)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            toast(mic ? "Mikrofon diizinkan. Muat ulang halaman lalu coba lagi."
+                    : "Mikrofon belum diizinkan. Buka Pengaturan HP > "
+                            + "Aplikasi > Privat Muse > Izin.");
+        }
+        if (requestCode == REQ_MIC && pendingMicRequest != null) {
+            android.webkit.PermissionRequest req = pendingMicRequest;
+            pendingMicRequest = null;
+            try {
+                grantMic(req);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
