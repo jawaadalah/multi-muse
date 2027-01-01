@@ -30,6 +30,14 @@ public class SettingsStore {
     private static final String KEY_BATTERY_MODE = "battery_mode";
     private static final String KEY_AUTO_OPEN_LAST = "auto_open_last";
     private static final String KEY_RESTORE_LAST_PAGE = "restore_last_page";
+    private static final String KEY_TOOL_DESKTOP = "tool_desktop_mode";
+    private static final String KEY_TOOL_JS = "tool_javascript";
+    private static final String KEY_TOOL_IMAGES = "tool_images";
+    private static final String KEY_TOOL_FORCE_DARK = "tool_force_dark";
+    private static final String KEY_TOOL_COOKIE3 = "tool_cookie_third";
+    private static final String KEY_TOOL_AUTOPLAY = "tool_autoplay";
+    private static final String KEY_TOOL_DATA_SAVER = "tool_data_saver";
+    private static final String KEY_TOOL_BLOCK_POPUP = "tool_block_popup";
 
     private static final int MAX_DOMAIN_LOG = 200;
 
@@ -91,6 +99,62 @@ public class SettingsStore {
 
     public void setBlockWebRtc(boolean block) {
         prefs.edit().putBoolean(KEY_BLOCK_WEBRTC, block).apply();
+    }
+
+    // Tools WebView profesional. Default: desktop mati, JS menyala,
+    // gambar menyala, force dark mati.
+    public boolean toolDesktopMode() {
+        return prefs.getBoolean(KEY_TOOL_DESKTOP, false);
+    }
+
+    public boolean toolJavaScript() {
+        return prefs.getBoolean(KEY_TOOL_JS, true);
+    }
+
+    public boolean toolImages() {
+        return prefs.getBoolean(KEY_TOOL_IMAGES, true);
+    }
+
+    public boolean toolForceDark() {
+        return prefs.getBoolean(KEY_TOOL_FORCE_DARK, false);
+    }
+
+    public boolean toolCookieThird() {
+        return prefs.getBoolean(KEY_TOOL_COOKIE3, true);
+    }
+
+    public boolean toolAutoplay() {
+        return prefs.getBoolean(KEY_TOOL_AUTOPLAY, true);
+    }
+
+    public boolean toolDataSaver() {
+        return prefs.getBoolean(KEY_TOOL_DATA_SAVER, false);
+    }
+
+    public boolean toolBlockPopup() {
+        return prefs.getBoolean(KEY_TOOL_BLOCK_POPUP, false);
+    }
+
+    public void setWebTool(String tool, boolean v) {
+        String key;
+        if ("desktop".equals(tool)) {
+            key = KEY_TOOL_DESKTOP;
+        } else if ("js".equals(tool)) {
+            key = KEY_TOOL_JS;
+        } else if ("images".equals(tool)) {
+            key = KEY_TOOL_IMAGES;
+        } else if ("cookie3".equals(tool)) {
+            key = KEY_TOOL_COOKIE3;
+        } else if ("autoplay".equals(tool)) {
+            key = KEY_TOOL_AUTOPLAY;
+        } else if ("datasaver".equals(tool)) {
+            key = KEY_TOOL_DATA_SAVER;
+        } else if ("popup".equals(tool)) {
+            key = KEY_TOOL_BLOCK_POPUP;
+        } else {
+            key = KEY_TOOL_FORCE_DARK;
+        }
+        prefs.edit().putBoolean(key, v).apply();
     }
 
     /** Catat nama host yang dikunjungi. Default mati. */
