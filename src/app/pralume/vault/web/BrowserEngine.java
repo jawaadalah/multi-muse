@@ -73,6 +73,10 @@ public final class BrowserEngine {
         void onPageError(String url, String message, int errorCode);
 
         void onFindResult(int activeMatch, int totalMatches);
+
+        /** Halaman internal meminta mikrofon; koordinator meminta
+         *  izin Android lalu menjawab request ini. */
+        void onMicPermission(android.webkit.PermissionRequest request);
     }
 
     private static final String HOME_URL = "https://muse.ai";
@@ -933,19 +937,37 @@ public final class BrowserEngine {
     }
 
     /**
-     * Sesi hangat yang dijeda kadang kembali dengan area isi kosong
-     * (SPA muse.ai tidak menggambar ulang daftar virtualnya).
-     * Paksa layout + gambar ulang + beri tahu halaman ukuran berubah.
+     * Sesi hangat yang dijeda kadang kembali hitam/kosong: ubin
+     * render hardware tidak digambar ulang. Paksa layout, ganti
+     * lapisan sesaat, gambar ulang dua tahap, dan beri tahu
+     * halaman ukuran berubah agar SPA menggambar ulang isinya.
      */
     private void repaint(WebView wv) {
         if (wv == null) {
             return;
         }
         try {
+            wv.setVisibility(View.VISIBLE);
+            wv.setAlpha(1f);
             wv.requestLayout();
+            wv.invalidate();
+            wv.post(() -> repaintNow(wv));
+            wv.postDelayed(() -> repaintNow(wv), 350);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void repaintNow(WebView wv) {
+        try {
+            if (wv.getWidth() <= 0 || wv.getHeight() <= 0) {
+                wv.requestLayout();
+                return;
+            }
+            wv.setLayerType(View.LAYER_TYPE_NONE, null);
             wv.invalidate();
             wv.post(() -> {
                 try {
+                    wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
                     wv.invalidate();
                     wv.evaluateJavascript(
                             "window.dispatchEvent(new Event('resize'));"
@@ -1037,7 +1059,10 @@ public final class BrowserEngine {
                 CookieManager cookies = webProfile.getCookieManager();
                 profileCookieManager = cookies;
                 cookies.setAcceptCookie(true);
-                cookies.setAcceptThirdPartyCookies(wv, false);
+                // Ruang/space muse.ai dimuat iframe lintas host dan
+                // butuh cookie pihak ketiga untuk sesinya; tetap
+                // terisolasi per profil WebView.
+                cookies.setAcceptThirdPartyCookies(wv, true);
                 lastBuildIsolated = true;
             } catch (Throwable t) {
                 // Fail-closed: jangan klaim terisolasi bila pemasangan gagal.
@@ -1050,7 +1075,10 @@ public final class BrowserEngine {
                 CookieManager cookies = CookieManager.getInstance();
                 profileCookieManager = cookies;
                 cookies.setAcceptCookie(true);
-                cookies.setAcceptThirdPartyCookies(wv, false);
+                // Ruang/space muse.ai dimuat iframe lintas host dan
+                // butuh cookie pihak ketiga untuk sesinya; tetap
+                // terisolasi per profil WebView.
+                cookies.setAcceptThirdPartyCookies(wv, true);
             } catch (Throwable ignored) {
             }
         }
@@ -1062,6 +1090,7 @@ public final class BrowserEngine {
             // pengaturan yang berhasil, kebijakan navigasi tetap menjaga.
         }
         syncWebRtcBlock(wv);
+            applyToolsTo(wv);
         installBlobHookDocumentStart(wv);
         applyTextZoom(wv);
         if (!isPopup) {
@@ -1196,6 +1225,58 @@ public final class BrowserEngine {
                 }
             } catch (Throwable ignored) {
             }
+        }
+    }
+
+    /** Terapkan tools WebView dari Settings ke sesi ini. */
+    public void applyWebTools(boolean reloadCurrentPage) {
+        applyToolsTo(webView);
+        applyToolsTo(popup);
+        if (reloadCurrentPage && webView != null && !destroyed) {
+            try {
+                if (webView.getUrl() != null) {
+                    webView.reload();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void applyToolsTo(WebView wv) {
+        if (wv == null || settings == null) {
+            return;
+        }
+        try {
+            WebSettings s = wv.getSettings();
+            s.setJavaScriptEnabled(settings.toolJavaScript());
+            s.setLoadsImagesAutomatically(settings.toolImages());
+            s.setBlockNetworkImage(!settings.toolImages());
+            s.setMediaPlaybackRequiresUserGesture(!settings.toolAutoplay());
+            s.setSupportMultipleWindows(!settings.toolBlockPopup());
+            s.setJavaScriptCanOpenWindowsAutomatically(
+                    !settings.toolBlockPopup());
+            if (settings.toolDataSaver()) {
+                s.setCacheMode(WebSettings.LOAD_CACHE_ELSE_NETWORK);
+            }
+            try {
+                android.webkit.CookieManager cm = profileCookieManager != null
+                        ? profileCookieManager
+                        : android.webkit.CookieManager.getInstance();
+                cm.setAcceptThirdPartyCookies(wv, settings.toolCookieThird());
+            } catch (Throwable ignored) {
+            }
+            // Mode desktop = viewport lebar saja; User-Agent tetap
+            // bawaan apa adanya (tanpa penyamaran).
+            s.setUseWideViewPort(true);
+            s.setLoadWithOverviewMode(settings.toolDesktopMode());
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.FORCE_DARK)) {
+                androidx.webkit.WebSettingsCompat.setForceDark(s,
+                        settings.toolForceDark()
+                                ? androidx.webkit.WebSettingsCompat.FORCE_DARK_ON
+                                : androidx.webkit.WebSettingsCompat.FORCE_DARK_OFF);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1383,6 +1464,10 @@ public final class BrowserEngine {
                     root.post(() -> closePopup());
                 }
                 return;
+            }
+            if (view == popup) {
+                view.setVisibility(View.VISIBLE);
+                repaint(view);
             }
             if (settings != null) {
                 String host = NavigationPolicy.hostOf(url);
@@ -1600,9 +1685,10 @@ public final class BrowserEngine {
 
         @Override
         public void onPermissionRequest(PermissionRequest request) {
-            // Kamera/mikrofon/MIDI selalu ditolak. Satu-satunya yang
-            // diizinkan: protected media (DRM/Widevine) untuk origin
-            // internal, tanpa itu video lama muse.ai macet loading.
+            // Kamera/MIDI selalu ditolak. Protected media (DRM)
+            // diizinkan origin internal. Mikrofon origin internal
+            // diteruskan ke koordinator untuk izin Android (dikte
+            // suara muse.ai; screenshot user 1 Jan 2027).
             if (request == null) {
                 return;
             }
@@ -1618,6 +1704,26 @@ public final class BrowserEngine {
                             grant.add(resource);
                         }
                     }
+                }
+                boolean wantsMic = false;
+                if (internal) {
+                    for (String resource : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                                .equals(resource)
+                                || PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                                        .equals(resource)) {
+                            wantsMic = true;
+                        }
+                    }
+                }
+                if (wantsMic && listener != null) {
+                    if (!grant.isEmpty()) {
+                        // Protected media digrant terpisah tidak bisa;
+                        // satu request satu jawaban: serahkan semua
+                        // ke koordinator.
+                    }
+                    listener.onMicPermission(request);
+                    return;
                 }
                 if (grant.isEmpty()) {
                     request.deny();
@@ -1720,12 +1826,31 @@ public final class BrowserEngine {
                 return false;
             }
             popup = child;
+            // Auto-konektor tautan luar: popup TIDAK ditampilkan
+            // sebelum terbukti internal, jadi tautan luar tidak
+            // pernah menyisakan blank page. Popup baru tampil di
+            // onPageStarted internal; eksternal langsung ditutup
+            // dan diteruskan ke konfirmasi buka di luar.
+            child.setVisibility(View.INVISIBLE);
             root.addView(child, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             child.bringToFront();
             WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
             transport.setWebView(child);
             resultMsg.sendToTarget();
+            final WebView opened = child;
+            root.postDelayed(() -> {
+                if (popup == opened) {
+                    String u = null;
+                    try {
+                        u = opened.getUrl();
+                    } catch (Throwable ignored) {
+                    }
+                    if (u == null || u.startsWith("about:blank")) {
+                        closePopup();
+                    }
+                }
+            }, 4000);
             return true;
         }
 

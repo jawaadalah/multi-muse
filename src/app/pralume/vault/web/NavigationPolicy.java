@@ -60,6 +60,11 @@ public final class NavigationPolicy {
             // Skema aplikasi umum (telepon/email/SMS/peta/toko/intent)
             // kompatibel dibuka di aplikasi sistem sesudah konfirmasi;
             // skema berbahaya (javascript/file/data/blob) tetap blokir.
+            if (!isMainFrame && (scheme.equals("blob")
+                    || scheme.equals("data"))) {
+                // Iframe sandbox ruang/space bisa beralamat blob/data.
+                return Decision.INTERNAL;
+            }
             if (isMainFrame && (scheme.equals("tel")
                     || scheme.equals("mailto") || scheme.equals("sms")
                     || scheme.equals("smsto") || scheme.equals("geo")
@@ -87,6 +92,15 @@ public final class NavigationPolicy {
         int port = uri.getPort();
         if (scheme.equals("https") && (port == -1 || port == 443)
                 && isInternalHost(host, metaLoginAllowed)) {
+            return Decision.INTERNAL;
+        }
+        if (!isMainFrame && scheme.equals("https")) {
+            // Iframe https diizinkan: ruang/space muse.ai dan
+            // sematan halaman dimuat sebagai subframe dari host
+            // layanannya; memblokirnya membuat ruang gagal muat
+            // ("Tidak bisa memuat ruang ini", screenshot user
+            // 1 Jan 2027). Frame utama luar tetap konfirmasi,
+            // subframe http tetap diblokir.
             return Decision.INTERNAL;
         }
         return isMainFrame ? Decision.EXTERNAL_CONFIRM : Decision.BLOCK;
