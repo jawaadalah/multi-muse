@@ -35,6 +35,9 @@ public final class NavigationPolicyTest {
         decide("geo", "geo:-7.4,112.7", false, true, Decision.EXTERNAL_CONFIRM);
         decide("intent", "intent://scan#Intent;scheme=zxing;end", false, true, Decision.EXTERNAL_CONFIRM);
         decide("tel subframe", "tel:+628123456789", false, false, Decision.BLOCK);
+        decide("blob subframe", "blob:https://muse.ai/abc", false, false, Decision.INTERNAL);
+        decide("data subframe", "data:text/html,halo", false, false, Decision.INTERNAL);
+        decide("blob main", "blob:https://muse.ai/abc", false, true, Decision.BLOCK);
         decide("javascript", "javascript:alert(1)", false, true, Decision.BLOCK);
         decide("file", "file:///etc/passwd", false, true, Decision.BLOCK);
 
@@ -80,12 +83,12 @@ public final class NavigationPolicyTest {
                 false, true, Decision.EXTERNAL_CONFIRM);
         decide("youtube eksternal", "https://www.youtube.com/watch?v=x",
                 false, true, Decision.EXTERNAL_CONFIRM);
-        decide("google subframe blokir", "https://accounts.google.com/gsi/iframe",
-                false, false, Decision.BLOCK);
+        decide("google subframe https", "https://accounts.google.com/gsi/iframe",
+                false, false, Decision.INTERNAL);
 
         // Eksternal: frame utama konfirmasi, subframe blokir.
         decide("eksternal main", "https://example.com/page", false, true, Decision.EXTERNAL_CONFIRM);
-        decide("eksternal subframe", "https://example.com/frame", false, false, Decision.BLOCK);
+        decide("eksternal subframe https", "https://example.com/frame", false, false, Decision.INTERNAL);
         decide("http muse bukan internal", "http://muse.ai/", false, true, Decision.EXTERNAL_CONFIRM);
         decide("http eksternal main", "http://example.com/", false, true, Decision.EXTERNAL_CONFIRM);
         decide("http eksternal subframe", "http://example.com/f", false, false, Decision.BLOCK);
